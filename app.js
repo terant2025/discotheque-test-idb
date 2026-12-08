@@ -1160,6 +1160,7 @@ async function loadFromSupabase() {
       if (metaRows) {
         const metaMap = Object.fromEntries(metaRows.map(r => [r.key, r.value]));
         if (metaMap.lastfm_sync_ts) localStorage.setItem(LASTFM_SYNC_KEY, metaMap.lastfm_sync_ts);
+        if (metaMap.lb_tracks_counted_ts) localStorage.setItem('lb_tracks_counted_ts', metaMap.lb_tracks_counted_ts);
         if (metaMap.wishlist_data) { try { const wd = JSON.parse(metaMap.wishlist_data); if (wd.albums?.length) wishlist = wd.albums; if (wd.tracks?.length) trackWishlist = wd.tracks; } catch(e) {} }
         if (metaMap.notes_to_report_data) { try { notesToReport = JSON.parse(metaMap.notes_to_report_data) || []; } catch(e) {} }
         if (metaMap.track_note_overrides_data) { try { trackNoteOverrides = JSON.parse(metaMap.track_note_overrides_data) || {}; } catch(e) {} }
@@ -1336,6 +1337,7 @@ async function loadFromSupabase() {
     if (metaRows) {
       const metaMap = Object.fromEntries(metaRows.map(r => [r.key, r.value]));
       if (metaMap.lastfm_sync_ts) localStorage.setItem(LASTFM_SYNC_KEY, metaMap.lastfm_sync_ts);
+      if (metaMap.lb_tracks_counted_ts) localStorage.setItem('lb_tracks_counted_ts', metaMap.lb_tracks_counted_ts);
       if (metaMap.wishlist_data) {
         try {
           const wd = JSON.parse(metaMap.wishlist_data);
@@ -1419,7 +1421,9 @@ async function loadLastfmFromSupabase() {
 
     // Charger lastfm_tracks (morceaux) en arrière-plan
     // La table peut ne pas encore exister (404 PGRST205) — on ignore silencieusement
+    _lastfmTrackCountsReady = false;
     (async () => {
+      let trackLoadError = false;
       try {
         let trackAll = [], tp = 0;
         while (true) {
@@ -1428,6 +1432,7 @@ async function loadLastfmFromSupabase() {
             .range(tp * pageSize, (tp + 1) * pageSize - 1);
           // 404 / PGRST205 = table inexistante → arrêter sans erreur
           if (error) {
+            trackLoadError = true;
             if (error.code === 'PGRST205' || error.message?.includes('relation') || error.message?.includes('does not exist')) {
               console.info('lastfm_tracks : table non créée — exécutez le SQL fourni dans Supabase');
             } else {
@@ -1454,7 +1459,10 @@ async function loadLastfmFromSupabase() {
           if (document.getElementById('sec-tracks')?.style.display !== 'none') renderTracks();
           if (document.getElementById('sec-missing-tracks')?.style.display !== 'none') renderMissingTracks();
         }
-      } catch(e) { console.warn('lastfm_tracks (ignoré):', e); }
+      } catch(e) { trackLoadError = true; console.warn('lastfm_tracks (ignoré):', e); }
+      // v2026.12.08-01 : signal pour syncListensFromListenBrainz() — n'incrémente les morceaux
+      // qu'une fois la table entièrement chargée (sinon upsert de compteurs partiels).
+      _lastfmTrackCountsReady = !trackLoadError;
     })();
     invalidateCache();
     // Indexer les albums par clé normalisée une seule fois (O(n) au lieu de O(n²))
@@ -5808,28 +5816,17 @@ const LASTFM_PAGE_SIZE = 200;
 const LASTFM_BASE = 'https://ws.audioscrobbler.com/2.0/';
 const LASTFM_SYNC_KEY = 'lastfm_last_sync';
 
-// Sync automatique last.fm au démarrage — silencieuse, incrémentale uniquement
+// Sync automatique au démarrage — silencieuse, incrémentale uniquement.
+// v2026.12.08-01 : last.fm exige désormais un abonnement Pro pour lire l'historique → les
+// nouvelles écoutes viennent de ListenBrainz (voir syncListensFromListenBrainz()).
+// fetchLastfmIncrementalSilent() ci-dessous est conservée pour référence mais n'est plus appelée.
 async function autoSyncLastfm() {
-  if (!_lastfmApiKey || !_lastfmUser) return;
   if (_lastfmSyncRunning) return;
-  const lastSyncRaw = localStorage.getItem(LASTFM_SYNC_KEY);
-  if (!lastSyncRaw) return; // pas de sync complète préalable — ne pas lancer
-  const lastSyncTs = parseInt(lastSyncRaw);
-
+  if (!localStorage.getItem(LASTFM_SYNC_KEY)) return; // pas de base last.fm connue — ne pas lancer
   try {
-    const infoUrl = `${LASTFM_BASE}?method=user.getinfo&user=${encodeURIComponent(_lastfmUser)}&api_key=${_lastfmApiKey}&format=json`;
-    const infoRes = await fetch(infoUrl);
-    const infoData = await infoRes.json();
-    if (infoData.error) return;
-
-    // Reconstruire les counts depuis lastfmData chargé
-    _lastfmCounts = {};
-    lastfmData.forEach(d => { _lastfmCounts[normalizeKey(d.artist, d.album)] = { artist: d.artist, album: d.album, plays: d.plays }; });
-
-    // Lancer la sync incrémentale silencieuse
-    await fetchLastfmIncrementalSilent(lastSyncTs);
+    await syncListensFromListenBrainz({ silent: true });
   } catch(e) {
-    console.log('Auto-sync last.fm ignorée :', e.message);
+    console.log('Auto-sync ListenBrainz ignorée :', e.message);
   }
 }
 
@@ -6293,49 +6290,55 @@ async function loadLovedTracks() {
   } catch(e) {}
 }
 
+// v2026.12.08-01 : loved tracks lus depuis ListenBrainz (feedback score=1) — user.getLovedTracks
+// de last.fm exige désormais un abonnement Pro. FUSION avec les loved déjà importés depuis
+// last.fm (jamais de remise à zéro) : un morceau "loved" sur last.fm le reste dans l'app.
 async function syncLovedTracks() {
   const btn    = document.getElementById('btn-loved-sync');
   const status = document.getElementById('status-lastfm');
   const infoEl = document.getElementById('lastfm-loved-info');
   const label  = document.getElementById('lastfm-loved-label');
-  const apiKey = document.getElementById('lastfm-apikey').value.trim();
-  const user   = document.getElementById('lastfm-user').value.trim();
-  if (!apiKey || !user) { toast('Clé API et nom d\'utilisateur requis', 'error'); return; }
+  const user   = getListenBrainzUser();
+  if (!user) { toast('Nom d\'utilisateur ListenBrainz requis', 'error'); return; }
 
   btn.disabled = true;
-  status.textContent = 'Récupération des loved tracks…';
+  status.textContent = 'Récupération des loved ListenBrainz…';
   status.className = 'status';
 
   try {
-    let page = 1, total = 0, fetched = 0;
-    _lovedTracks = new Set();
-
+    const before = _lovedTracks.size;
+    let offset = 0, total = null, fetched = 0, added = 0, noMeta = 0;
     while (true) {
-      await new Promise(r => setTimeout(r, 220));
-      const url = `${LASTFM_BASE}?method=user.getlovedtracks&user=${encodeURIComponent(user)}&api_key=${apiKey}&format=json&limit=200&page=${page}`;
+      await new Promise(r => setTimeout(r, 300));
+      const url = `${LB_BASE}/feedback/user/${encodeURIComponent(user)}/get-feedback?score=1&count=100&offset=${offset}&metadata=true`;
       const res = await fetch(url);
+      if (res.status === 429) {
+        const resetIn = parseInt(res.headers.get('X-RateLimit-Reset-In') || '10', 10) || 10;
+        await new Promise(r => setTimeout(r, (resetIn + 1) * 1000));
+        continue;
+      }
+      if (res.status === 404) throw new Error(`utilisateur ListenBrainz « ${user} » introuvable`);
+      if (!res.ok) throw new Error(`ListenBrainz HTTP ${res.status}`);
       const data = await res.json();
-      if (data.error) throw new Error(data.message || `Erreur last.fm ${data.error}`);
+      const items = data.feedback || [];
+      if (total === null) total = parseInt(data.total_count || 0, 10) || 0;
 
-      const loved = data.lovedtracks?.track || [];
-      const totalPages = parseInt(data.lovedtracks?.['@attr']?.totalPages || 1);
-      total = parseInt(data.lovedtracks?.['@attr']?.total || 0);
-
-      loved.forEach(t => {
-        const artist = String(t.artist?.name || t.artist?.['#text'] || '').trim();
-        const track  = String(t.name || '').trim();
-        if (artist && track) {
-          _lovedTracks.add(normalizeKey(artist, track));
-          // Aussi variante artiste nettoyé
-          const clean = cleanDiscogsArtist(artist);
-          if (clean !== artist) _lovedTracks.add(normalizeKey(clean, track));
-        }
-        fetched++;
+      items.forEach(f => {
+        const m = f.track_metadata || {};
+        const artist = String(m.artist_name || '').trim();
+        const track  = String(m.track_name  || '').trim();
+        if (!artist || !track) { noMeta++; return; }
+        const k = normalizeKey(artist, track);
+        if (!_lovedTracks.has(k)) { _lovedTracks.add(k); added++; }
+        // Aussi variante artiste nettoyé
+        const clean = cleanDiscogsArtist(artist);
+        if (clean !== artist) _lovedTracks.add(normalizeKey(clean, track));
       });
+      fetched += items.length;
+      offset  += items.length;
 
-      status.textContent = `Loved tracks : page ${page}/${totalPages} — ${fetched} chargés…`;
-      if (page >= totalPages || !loved.length) break;
-      page++;
+      status.textContent = `Loved ListenBrainz : ${fetched}${total ? ' / ' + total : ''} récupérés…`;
+      if (!items.length || (total && offset >= total)) break;
     }
 
     // Persister
@@ -6348,20 +6351,234 @@ async function syncLovedTracks() {
       );
     }
 
-    status.textContent = `✓ ${fetched} loved tracks synchronisés`;
+    const noMetaNote = noMeta ? ` · ${noMeta} sans titre/artiste exploitable, ignoré(s)` : '';
+    status.textContent = `✓ ${fetched} loved ListenBrainz — +${added} nouveau(x), ${before} déjà connus conservés${noMetaNote}`;
     status.className = 'status ok';
+    const countEl = document.getElementById('lastfm-loved-count');
+    if (countEl) countEl.textContent = `❤️ ${_lovedTracks.size} morceaux`;
     if (infoEl) {
       infoEl.style.display = 'block';
-      label.textContent = `❤️ ${fetched} loved tracks — dernière sync : ${new Date().toLocaleTimeString('fr-FR', {hour:'2-digit',minute:'2-digit'})}`;
+      label.textContent = `❤️ ${_lovedTracks.size} loved au total — dernière sync ListenBrainz : ${new Date().toLocaleTimeString('fr-FR', {hour:'2-digit',minute:'2-digit'})}`;
     }
     invalidateCache();
     if (document.getElementById('sec-tracks')?.classList.contains('active')) renderTracks();
-    toast(`❤️ ${fetched} loved tracks synchronisés`);
+    toast(`❤️ +${added} loved depuis ListenBrainz`);
   } catch(e) {
-    status.textContent = 'Erreur : ' + e.message;
+    status.textContent = 'Erreur ListenBrainz : ' + e.message;
     status.className = 'status err';
   } finally {
     btn.disabled = false;
+  }
+}
+
+// ===================== ÉCOUTES VIA LISTENBRAINZ (v2026.12.08-01) =====================
+// Depuis le 01/12/2026, last.fm réserve toutes ses méthodes de lecture (user.getInfo,
+// user.getRecentTracks, user.getLovedTracks…) aux clés API dont le propriétaire a un abonnement
+// Pro — toute sync renvoyait « Pro Required » (erreur 33). Décision d'Antoine : passer les
+// compteurs d'écoutes sur ListenBrainz (gratuit, API publique sans clé) EN GARDANT les données
+// last.fm déjà importées.
+//
+// Principe anti-double-comptage : lastfm_data / lastfm_tracks restent la base. Seules les écoutes
+// ListenBrainz STRICTEMENT postérieures au dernier scrobble déjà compté (LASTFM_SYNC_KEY pour les
+// albums, LB_TRACKS_COUNTED_KEY pour les morceaux) sont ajoutées. Ces timestamps avancent ensuite
+// avec ListenBrainz exactement comme ils avançaient avec last.fm. Une écoute présente à la fois
+// dans l'historique last.fm et dans ListenBrainz (même scrobbler, ou import last.fm → LB) n'est
+// donc jamais comptée deux fois, puisqu'elle est forcément antérieure à ce timestamp.
+//
+// Pas de « resync complète » possible : elle repartait de zéro sur tout l'historique last.fm,
+// désormais inaccessible sans Pro. Le comptage est uniquement incrémental.
+var _lastfmTrackCountsReady; // posé par loadLastfmFromSupabase() une fois lastfm_tracks chargée
+const LB_TRACKS_COUNTED_KEY = 'lb_tracks_counted_ts';
+const LB_USER_KEY = 'lb_user';
+
+function getListenBrainzUser() {
+  const el = document.getElementById('lb-user');
+  let v = (el && el.value || '').trim();
+  if (!v) v = (localStorage.getItem(LB_USER_KEY) || '').trim();
+  if (!v) v = (document.getElementById('lastfm-user')?.value || _lastfmUser || '').trim();
+  if (v) { try { localStorage.setItem(LB_USER_KEY, v); } catch(e) {} }
+  return v;
+}
+
+async function waitForTrackCountsReady(maxMs) {
+  const t0 = Date.now();
+  while (!_lastfmTrackCountsReady && Date.now() - t0 < maxMs) {
+    await new Promise(r => setTimeout(r, 500));
+  }
+  return _lastfmTrackCountsReady;
+}
+
+// Récupère toutes les écoutes ListenBrainz postérieures à fromTs (exclu). Pagination à rebours
+// depuis maintenant via max_ts — l'API renvoie toujours les écoutes par timestamp décroissant et
+// n'accepte pas min_ts + max_ts ensemble ; on s'arrête dès qu'une page atteint fromTs.
+async function lbFetchListensSince(user, fromTs, onPage) {
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const out = [];
+  let maxTs = null, pages = 0, errorStreak = 0;
+  while (true) {
+    let url = `${LB_BASE}/user/${encodeURIComponent(user)}/listens?count=1000`;
+    if (maxTs) url += `&max_ts=${maxTs}`;
+    if (pages > 0) await wait(300);
+    let res;
+    try { res = await fetch(url); }
+    catch(e) {
+      if (++errorStreak > 5) throw new Error('ListenBrainz injoignable (réseau)');
+      await wait(3000); continue;
+    }
+    if (res.status === 429) {
+      const resetIn = parseInt(res.headers.get('X-RateLimit-Reset-In') || '10', 10) || 10;
+      await wait((resetIn + 1) * 1000); continue;
+    }
+    if (res.status === 404) throw new Error(`utilisateur ListenBrainz « ${user} » introuvable`);
+    if (!res.ok) {
+      if (++errorStreak > 5) throw new Error(`ListenBrainz HTTP ${res.status}`);
+      await wait(3000); continue;
+    }
+    errorStreak = 0;
+    const data = await res.json();
+    const listens = data.payload?.listens || [];
+    pages++;
+    if (!listens.length) break;
+    let reachedOld = false, oldest = Infinity;
+    for (const l of listens) {
+      const ts = parseInt(l.listened_at, 10) || 0;
+      if (ts < oldest) oldest = ts;
+      if (ts <= fromTs) { reachedOld = true; continue; }
+      const meta = l.track_metadata || {};
+      out.push({
+        ts,
+        artist: String(meta.artist_name  || '').trim(),
+        album:  String(meta.release_name || '').trim(),
+        track:  String(meta.track_name   || '').trim()
+      });
+    }
+    if (onPage) onPage(out.length, pages);
+    if (reachedOld || !isFinite(oldest) || oldest <= 0) break;
+    if (maxTs !== null && oldest >= maxTs) break; // garde-fou anti-boucle
+    maxTs = oldest;
+  }
+  return out;
+}
+
+async function syncListensFromListenBrainz(opts = {}) {
+  const silent = !!opts.silent;
+  const status = document.getElementById('status-lastfm');
+  const progress = document.getElementById('lastfm-progress');
+  const bar = document.getElementById('lastfm-bar');
+  const progressLabel = document.getElementById('lastfm-progress-label');
+  const say = (txt, cls) => { if (!silent && status) { status.textContent = txt; status.className = 'status' + (cls ? ' ' + cls : ''); } };
+
+  if (_lastfmSyncRunning || _lbSyncRunning) { say('Synchronisation déjà en cours…'); return; }
+  const user = getListenBrainzUser();
+  if (!user) { say('Nom d\'utilisateur ListenBrainz requis.', 'err'); return; }
+
+  const albumFromRaw = localStorage.getItem(LASTFM_SYNC_KEY);
+  if (!albumFromRaw) {
+    say('Aucune sync last.fm antérieure connue : impossible de savoir à partir de quand compter sans risquer de doubler l\'historique.', 'err');
+    return;
+  }
+  const albumFromTs = parseInt(albumFromRaw, 10) || 0;
+  // 1er passage : les morceaux partent du même point que les albums. Le timestamp est figé tout
+  // de suite pour que la base morceaux ne glisse pas si lastfm_tracks n'est pas encore chargée.
+  if (!localStorage.getItem(LB_TRACKS_COUNTED_KEY)) {
+    try { localStorage.setItem(LB_TRACKS_COUNTED_KEY, String(albumFromTs)); } catch(e) {}
+  }
+  const trackFromTs = parseInt(localStorage.getItem(LB_TRACKS_COUNTED_KEY), 10) || albumFromTs;
+  const fromTs = Math.min(albumFromTs, trackFromTs);
+
+  _lastfmSyncRunning = true;
+  try {
+    say(`ListenBrainz : écoutes depuis le ${new Date(fromTs * 1000).toLocaleString('fr-FR')}…`);
+    if (!silent && progress) { progress.style.display = 'block'; bar.style.width = '0%'; progressLabel.textContent = ''; }
+
+    // Les compteurs morceaux sont chargés en arrière-plan au démarrage : incrémenter avant la fin
+    // de ce chargement ferait écraser nos ajouts (ou l'inverse). Sinon on ne compte que les albums.
+    const tracksReady = await waitForTrackCountsReady(silent ? 60000 : 15000);
+
+    const listens = await lbFetchListensSince(user, fromTs, (n, p) => {
+      if (!silent && progressLabel) progressLabel.textContent = `${p} page(s) — ${n.toLocaleString('fr-FR')} nouvelle(s) écoute(s)`;
+    });
+
+    // Base = données persistées (jamais de reset à vide)
+    _lastfmCounts = {};
+    lastfmData.forEach(d => { _lastfmCounts[normalizeKey(d.artist, d.album)] = { artist: d.artist, album: d.album, plays: d.plays || 0 }; });
+
+    const changedAlb = new Set(), changedTrk = new Set();
+    let nAlb = 0, nTrk = 0, latestAlb = albumFromTs, latestTrk = trackFromTs;
+    for (const l of listens) {
+      if (!l.artist) continue;
+      if (l.ts > albumFromTs) {
+        if (l.ts > latestAlb) latestAlb = l.ts;
+        if (l.album) {
+          const k = normalizeKey(l.artist, l.album);
+          if (!_lastfmCounts[k]) _lastfmCounts[k] = { artist: l.artist, album: l.album, plays: 0 };
+          _lastfmCounts[k].plays++;
+          changedAlb.add(k); nAlb++;
+        }
+      }
+      if (tracksReady && l.ts > trackFromTs) {
+        if (l.ts > latestTrk) latestTrk = l.ts;
+        if (l.track) {
+          const kt = normalizeKey(l.artist, l.track) + '|' + normalizeKey('', l.album);
+          if (!_lastfmTrackCounts[kt]) _lastfmTrackCounts[kt] = { artist: l.artist, track: l.track, album: l.album || '', plays: 0 };
+          _lastfmTrackCounts[kt].plays++;
+          changedTrk.add(kt); nTrk++;
+        }
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    if (changedAlb.size) {
+      lastfmData = Object.values(_lastfmCounts);
+      applyLastfmPlaysToAlbums(lastfmData);
+      if (window._sb) {
+        await sbUpsert('lastfm_data', [...changedAlb].map(k => {
+          const d = _lastfmCounts[k];
+          return { artist: d.artist, album: d.album, plays: d.plays, updated_at: nowIso };
+        }), 'artist,album');
+      }
+    }
+    if (changedTrk.size && window._sb) {
+      // Uniquement les lignes modifiées — pas un flush des ~200k morceaux
+      await sbUpsert('lastfm_tracks', [...changedTrk].map(kt => {
+        const d = _lastfmTrackCounts[kt];
+        return { artist: d.artist, track: d.track, album: d.album || '', plays: d.plays, updated_at: nowIso };
+      }), 'artist,track,album');
+    }
+
+    if (latestAlb > albumFromTs) {
+      localStorage.setItem(LASTFM_SYNC_KEY, String(latestAlb));
+      if (window._sb) window._sb.from('meta').upsert({ key: 'lastfm_sync_ts', value: String(latestAlb) }, { onConflict: 'key' }).then(() => {});
+    }
+    if (tracksReady && latestTrk > trackFromTs) {
+      localStorage.setItem(LB_TRACKS_COUNTED_KEY, String(latestTrk));
+      if (window._sb) window._sb.from('meta').upsert({ key: 'lb_tracks_counted_ts', value: String(latestTrk) }, { onConflict: 'key' }).then(() => {});
+    }
+    updateLastSyncLabel();
+
+    if (changedAlb.size || changedTrk.size) {
+      invalidateCache();
+      saveToStorage();
+      renderAlbums();
+      updateNavBadges();
+      if (document.getElementById('sec-tracks')?.classList.contains('active')) renderTracks();
+      if (document.getElementById('sec-missing-tracks')?.classList.contains('active')) renderMissingTracks();
+    }
+
+    const tracksNote = tracksReady ? '' : ' — morceaux non comptés (cache morceaux pas encore chargé, ils le seront au prochain passage)';
+    if (!listens.length) {
+      say(`✓ Déjà à jour — aucune nouvelle écoute sur ListenBrainz (${user})${tracksNote}`, 'ok');
+    } else {
+      say(`✓ ListenBrainz : +${listens.length.toLocaleString('fr-FR')} écoute(s) — ${nAlb.toLocaleString('fr-FR')} sur des albums, ${nTrk.toLocaleString('fr-FR')} sur des morceaux${tracksNote}`, 'ok');
+      toast(`ListenBrainz : +${listens.length.toLocaleString('fr-FR')} écoute(s)`);
+    }
+    if (!silent && bar) bar.style.width = '100%';
+  } catch(e) {
+    if (silent) console.log('Auto-sync ListenBrainz ignorée :', e.message);
+    else say('Erreur ListenBrainz : ' + e.message, 'err');
+  } finally {
+    _lastfmSyncRunning = false;
+    if (!silent && progress) progress.style.display = 'none';
   }
 }
 
@@ -6374,12 +6591,12 @@ async function syncListenBrainz() {
   const progress = document.getElementById('lastfm-progress');
   const bar = document.getElementById('lastfm-bar');
   const progressLabel = document.getElementById('lastfm-progress-label');
-  const user = (document.getElementById('lastfm-user')?.value || 'terant').trim();
+  const user = getListenBrainzUser() || 'terant';
 
   // Toggle pause si sync en cours
   if (_lbSyncRunning) {
     _lbSyncAbort = true;
-    btn.textContent = '🔵 Sync ListenBrainz';
+    btn.textContent = '🆔 MBID ListenBrainz';
     return;
   }
 
@@ -6583,7 +6800,7 @@ async function syncListenBrainz() {
   if (document.getElementById('sec-missing-tracks')?.classList.contains('active')) renderMissingTracks();
 
   progress.style.display = 'none';
-  btn.textContent = '🔵 Sync ListenBrainz';
+  btn.textContent = '🆔 MBID ListenBrainz';
   _lbSyncRunning = false;
 }
 
@@ -12134,7 +12351,10 @@ async function cleanupLastfmDuplicates() {
 // prochaine consolidation par (artiste, titre). Seule une purge complète des tables AVANT resync
 // garantit un état propre, quelle que soit l'origine du résidu.
 async function resetLastfmCompletely() {
-  if (!confirm('Ceci va effacer TOUTES les données last.fm (albums + morceaux), localement, puis repartir de zéro.\n\nÀ utiliser si des écoutes restent doublées malgré une resync classique (résidu d\'un bug déjà corrigé, ou de duplication de lignes en base).\n\nAprès la purge, relance manuellement "Sync last.fm" pour tout recharger depuis l\'API — ça peut prendre du temps selon la taille de ton historique.\n\nContinuer ?')) return;
+  // v2026.12.08-01 : l'historique last.fm n'est plus rechargeable sans abonnement Pro — la purge
+  // est donc devenue définitive. Double confirmation.
+  if (!confirm('⚠️ IRRÉVERSIBLE — Ceci va effacer TOUTES les données d\'écoute (albums + morceaux), localement.\n\nDepuis le 1er décembre 2026, last.fm exige un abonnement Pro pour relire l\'historique : sans Pro, ces compteurs NE POURRONT PAS être rechargés. ListenBrainz ne recompte que les écoutes postérieures à la dernière sync.\n\nContinuer ?')) return;
+  if (!confirm('Dernière confirmation : effacer définitivement tous les compteurs d\'écoute ?')) return;
   closeIntegrityModal();
   const status = document.getElementById('status-lastfm');
   if (status) { status.textContent = 'Purge complète last.fm en cours…'; status.className = 'status'; }
@@ -12142,7 +12362,7 @@ async function resetLastfmCompletely() {
     if (window._sb) {
       await window._sb.from('lastfm_data').delete().neq('artist', '___never___');
       await window._sb.from('lastfm_tracks').delete().neq('artist', '___never___');
-      await window._sb.from('meta').delete().in('key', ['lastfm_sync_ts', 'lb_sync_ts']);
+      await window._sb.from('meta').delete().in('key', ['lastfm_sync_ts', 'lb_sync_ts', 'lb_tracks_counted_ts']);
     }
     lastfmData = [];
     _lastfmCounts = {};
@@ -12150,13 +12370,14 @@ async function resetLastfmCompletely() {
     albums.forEach(a => { a.plays = 0; });
     localStorage.removeItem(LASTFM_SYNC_KEY);
     localStorage.removeItem(LB_SYNC_KEY);
+    localStorage.removeItem(LB_TRACKS_COUNTED_KEY);
     clearLastfmCheckpoint();
     localStorage.removeItem('lb_checkpoint');
     invalidateCache();
     renderAlbums();
     updateNavBadges();
     saveToStorage();
-    if (status) { status.textContent = '✓ Purgé — clique "Sync last.fm" pour tout recharger depuis zéro.'; status.className = 'status ok'; }
+    if (status) { status.textContent = '✓ Purgé — rechargement complet possible uniquement avec une clé last.fm Pro.'; status.className = 'status ok'; }
     toast('✓ last.fm entièrement purgé — relance "Sync last.fm" pour repartir de zéro');
   } catch(e) {
     if (status) { status.textContent = 'Erreur purge : ' + (e.message || e); status.className = 'status err'; }
@@ -12201,22 +12422,23 @@ async function initApp() {
     // Config par défaut intégrée : lancer la synchro auto silencieusement (via autoSyncLastfm)
     setTimeout(() => autoSyncLastfm(), 2000);
   }
+  // Restaurer l'utilisateur ListenBrainz (v2026.12.08-01)
+  try {
+    const lbu = localStorage.getItem(LB_USER_KEY);
+    const lbEl = document.getElementById('lb-user');
+    if (lbu && lbEl) lbEl.value = lbu;
+  } catch(e) {}
   // Vérifier si un checkpoint last.fm existe
   const cp = loadLastfmCheckpoint();
   if (cp) {
     const status = document.getElementById('status-lastfm');
     const btnMore = document.getElementById('btn-lastfm-more');
+    // v2026.12.08-01 : une sync complète last.fm interrompue ne peut plus être reprise (Pro requis)
     if (status) {
-      status.textContent = `⏸ Chargement interrompu à la page ${cp.page}/${cp.totalPages} — ${cp.counts?.length || 0} albums — cliquez Reprendre`;
-      status.className = 'status ok';
+      status.textContent = `⏸ Une ancienne sync complète last.fm s'était arrêtée page ${cp.page}/${cp.totalPages} — reprise impossible sans abonnement last.fm Pro.`;
+      status.className = 'status';
     }
-    if (btnMore) {
-      btnMore.textContent = '▶ Reprendre';
-      btnMore.style.display = 'inline-flex';
-      _lastfmAbort = true;
-      _lastfmTotalPages = cp.totalPages;
-      _lastfmCurrentPage = cp.page;
-    }
+    if (btnMore) btnMore.style.display = 'none';
   }
   // Afficher date dernière sync
   updateLastSyncLabel();
@@ -17100,7 +17322,7 @@ let _topsType = 'albums'; // 'albums' | 'artists' | 'tracks'
 function setTopsType(t) {
   _topsType = t;
   ['albums', 'artists', 'tracks', 'rediscover'].forEach(k => document.getElementById('tops-type-btn-' + k)?.classList.toggle('active', k === t));
-  ['tops-filter-owned', 'tops-compare-wrap'].forEach(id => { const e = document.getElementById(id); if (e) e.style.display = t === 'rediscover' ? 'none' : ''; });
+  ['tops-filter-owned', 'tops-compare-wrap', 'tops-rank-wrap'].forEach(id => { const e = document.getElementById(id); if (e) e.style.display = t === 'rediscover' ? 'none' : ''; });
   const yr = document.getElementById('tops-year-filters');
   if (yr) yr.style.opacity = t === 'artists' ? '0.4' : '1';
   loadTops();
@@ -17129,6 +17351,15 @@ function initTopsView() {
     const cur = gs.value;
     const genres = genreList();
     gs.innerHTML = '<option value="">Tous genres</option>' + genres.map(g => `<option value="${escAttr(g)}" ${g === cur ? 'selected' : ''}>${esc(g)}</option>`).join('');
+  }
+  const rk = document.getElementById('tops-sort');
+  if (rk && rk.dataset.init !== '1') {
+    rk.dataset.init = '1';
+    restoreTopsRankSettings();
+    const s = topsRankSettings();
+    const ww = document.getElementById('tops-weight-wrap'); if (ww) ww.style.display = s.sort === 'combo' ? 'inline-flex' : 'none';
+    const ns = document.getElementById('tops-note-src'); if (ns) ns.style.display = s.sort === 'plays' ? 'none' : '';
+    const wl = document.getElementById('tops-weight-label'); if (wl) wl.textContent = `Écoutes ${100 - s.weight} % · Notes ${s.weight} %`;
   }
   onTopsPeriodChange(true);
 }
@@ -17174,59 +17405,135 @@ function _topsNormalize(type, raw) {
   return arr(raw).map(it => ({ name: typeof it.name === 'string' ? it.name : (it.name?.['#text'] || ''), artist: artistName(it), plays: parseInt(it.playcount, 10) || 0, image: img(it), mbid: it.mbid || '' }));
 }
 
-async function fetchTops(type, range, onProgress) {
-  const m = { albums: ['user.gettopalbums', 'user.getweeklyalbumchart', 'topalbums', 'weeklyalbumchart', 'album'],
-              artists: ['user.gettopartists', 'user.getweeklyartistchart', 'topartists', 'weeklyartistchart', 'artist'],
-              tracks: ['user.gettoptracks', 'user.getweeklytrackchart', 'toptracks', 'weeklytrackchart', 'track'] }[type];
-  if (range.period !== 'range') {
-    const d = await lfmGet({ method: m[0], period: range.period, limit: TOPS_FETCH_LIMIT });
-    return { items: _topsNormalize(type, d[m[2]]?.[m[4]]), source: 'top' };
-  }
-  // Plage civile : 1 appel direct sur toute la plage…
-  try {
-    const d = await lfmGet({ method: m[1], from: range.from, to: range.to });
-    const items = _topsNormalize(type, d[m[3]]?.[m[4]]);
-    if (items.length) return { items, source: 'range' };
-  } catch (e) { /* repli ci-dessous */ }
-  // …sinon somme des charts hebdomadaires qui chevauchent la plage
-  const list = await lfmGet({ method: 'user.getweeklychartlist' });
-  const weeks = (Array.isArray(list.weeklychartlist?.chart) ? list.weeklychartlist.chart : [])
-    .map(w => ({ from: +w.from, to: +w.to }))
-    .filter(w => w.to > range.from && w.from < range.to);
-  const acc = new Map();
-  for (let i = 0; i < weeks.length; i++) {
-    if (onProgress) onProgress(i + 1, weeks.length);
-    try {
-      const d = await lfmGet({ method: m[1], from: weeks[i].from, to: weeks[i].to });
-      _topsNormalize(type, d[m[3]]?.[m[4]]).forEach(it => {
-        const k = normalizeKey(it.artist, type === 'artists' ? '' : it.name);
-        const prev = acc.get(k);
-        if (prev) prev.plays += it.plays; else acc.set(k, { ...it });
+// ---- Source des tops (v2026.12.08-02) ----
+// last.fm exige désormais un abonnement Pro pour user.getTop* / getWeekly*Chart (« Pro Required »).
+// Nouvelle source, sans clé API :
+//  - « Depuis le début » : compteurs locaux (lastfm_data / lastfm_tracks), soit l'historique last.fm
+//    importé + les écoutes ajoutées depuis par ListenBrainz → historique complet, aucun réseau.
+//  - toute autre période : écoutes brutes ListenBrainz de la plage, agrégées ici (pagination à
+//    rebours via max_ts, 1 000 écoutes par appel, ~300 ms entre appels). Les écoutes d'une plage
+//    sont gardées le temps de la session : albums / artistes / morceaux de la même plage (vue Tops,
+//    comparaison, rétrospective) ne coûtent qu'un seul passage.
+const TOPS_ROLLING_DAYS = { '7day': 7, '1month': 30, '3month': 90, '6month': 180, '12month': 365 };
+const TOPS_LOCAL_TRACKS_MAX = 20000; // pool « depuis le début » pour les morceaux (~200k sinon)
+const _lbRangeListens = {};          // { 'from-to': [{ ts, artist, album, track }] } — session
+
+async function lbFetchListensRange(from, to, onProgress) {
+  const user = getListenBrainzUser();
+  if (!user) throw new Error('nom d’utilisateur ListenBrainz non configuré (Import / Export)');
+  const key = user + ':' + from + '-' + to;
+  if (_lbRangeListens[key]) return _lbRangeListens[key];
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const out = [];
+  let maxTs = to + 1, pages = 0, errorStreak = 0;
+  while (true) {
+    if (pages > 0) await wait(300);
+    let res;
+    try { res = await fetch(`${LB_BASE}/user/${encodeURIComponent(user)}/listens?count=1000&max_ts=${maxTs}`); }
+    catch (e) {
+      if (++errorStreak > 5) throw new Error('ListenBrainz injoignable (réseau)');
+      await wait(3000); continue;
+    }
+    if (res.status === 429) {
+      const resetIn = parseInt(res.headers.get('X-RateLimit-Reset-In') || '10', 10) || 10;
+      await wait((resetIn + 1) * 1000); continue;
+    }
+    if (res.status === 404) throw new Error(`utilisateur ListenBrainz « ${user} » introuvable`);
+    if (!res.ok) {
+      if (++errorStreak > 5) throw new Error(`ListenBrainz HTTP ${res.status}`);
+      await wait(3000); continue;
+    }
+    errorStreak = 0;
+    const data = await res.json();
+    const listens = data.payload?.listens || [];
+    pages++;
+    if (!listens.length) break;
+    let oldest = Infinity, reachedStart = false;
+    for (const l of listens) {
+      const ts = parseInt(l.listened_at, 10) || 0;
+      if (ts < oldest) oldest = ts;
+      if (ts < from) { reachedStart = true; continue; }
+      const meta = l.track_metadata || {};
+      out.push({
+        ts,
+        artist: String(meta.artist_name  || '').trim(),
+        album:  String(meta.release_name || '').trim(),
+        track:  String(meta.track_name   || '').trim()
       });
-    } catch (e) { console.warn('Tops : semaine ignorée', weeks[i], e.message || e); }
-    await new Promise(r => setTimeout(r, 250));
+    }
+    if (onProgress) onProgress(pages, out.length);
+    if (reachedStart || !isFinite(oldest) || oldest >= maxTs) break;
+    maxTs = oldest;
   }
-  return { items: [...acc.values()].sort((a, b) => b.plays - a.plays), source: 'weekly' };
+  _lbRangeListens[key] = out;
+  return out;
+}
+
+function _topsAccumulate(m, k, name, artist, plays) {
+  const p = m.get(k);
+  if (p) p.plays += plays; else m.set(k, { name, artist, plays, image: '', mbid: '' });
+}
+
+function topsAggregate(type, listens) {
+  const m = new Map();
+  listens.forEach(l => {
+    if (!l.artist) return;
+    if (type === 'albums') { if (l.album) _topsAccumulate(m, normalizeKey(l.artist, l.album), l.album, l.artist, 1); }
+    else if (type === 'tracks') { if (l.track) _topsAccumulate(m, normalizeKey(l.artist, l.track), l.track, l.artist, 1); }
+    else _topsAccumulate(m, normalizeKey(l.artist, ''), l.artist, l.artist, 1);
+  });
+  return [...m.values()].sort((a, b) => b.plays - a.plays);
+}
+
+// « Depuis le début » : compteurs locaux, consolidés par (artiste, titre) — un même morceau peut
+// exister sous plusieurs tags d'album dans lastfm_tracks.
+function topsLocalOverall(type) {
+  const m = new Map();
+  if (type === 'albums') {
+    lastfmData.forEach(d => { if (d.artist && d.album) _topsAccumulate(m, normalizeKey(d.artist, d.album), d.album, d.artist, d.plays || 0); });
+  } else if (type === 'tracks') {
+    Object.values(_lastfmTrackCounts).forEach(d => { if (d.artist && d.track) _topsAccumulate(m, normalizeKey(d.artist, d.track), d.track, d.artist, d.plays || 0); });
+  } else {
+    const src = Object.values(_lastfmTrackCounts);
+    // Les morceaux comptent aussi les scrobbles sans tag d'album → total artiste plus juste
+    if (src.length) src.forEach(d => { if (d.artist) _topsAccumulate(m, normalizeKey(d.artist, ''), d.artist, d.artist, d.plays || 0); });
+    else lastfmData.forEach(d => { if (d.artist) _topsAccumulate(m, normalizeKey(d.artist, ''), d.artist, d.artist, d.plays || 0); });
+  }
+  const items = [...m.values()].filter(it => it.plays > 0).sort((a, b) => b.plays - a.plays);
+  return type === 'tracks' ? items.slice(0, TOPS_LOCAL_TRACKS_MAX) : items;
+}
+
+async function fetchTops(type, range, onProgress) {
+  if (range.period === 'overall') return { items: topsLocalOverall(type), source: 'local' };
+  let from, to;
+  if (range.period === 'range') { from = range.from; to = range.to; }
+  else {
+    const days = TOPS_ROLLING_DAYS[range.period] || 7;
+    to = Math.floor(Date.now() / 3600000) * 3600; // arrondi à l'heure → plage partagée entre types
+    from = to - days * 86400;
+  }
+  const listens = await lbFetchListensRange(from, to, onProgress);
+  return { items: topsAggregate(type, listens), source: 'listenbrainz', listenCount: listens.length };
 }
 
 async function loadTops(force) {
   if (_topsType === 'rediscover') return loadRediscover(force);
   const el = document.getElementById('tops-list');
   if (!el) return;
-  if (!_lastfmUser || !_lastfmApiKey) { el.innerHTML = '<div class="empty"><div class="empty-icon">📈</div>Configure last.fm dans Import / Export d’abord.</div>'; return; }
+  if (!getListenBrainzUser()) { el.innerHTML = '<div class="empty"><div class="empty-icon">📈</div>Renseigne ton utilisateur ListenBrainz dans Import / Export d’abord.</div>'; return; }
   const range = topsRange();
   const ck = _topsType + '|' + range.key;
   if (!force && _topsCache[ck]) { if (topsCompareOn()) await ensureTopsPrev(); renderTops(); return; }
   if (_topsLoading) return;
   _topsLoading = true;
   const status = document.getElementById('tops-status');
-  if (status) status.textContent = 'Chargement last.fm…';
+  if (status) status.textContent = range.period === 'overall' ? 'Calcul depuis les compteurs locaux…' : 'Chargement ListenBrainz…';
   el.innerHTML = '<div class="empty"><div class="empty-icon">⏳</div>Chargement…</div>';
   try {
-    const res = await fetchTops(_topsType, range, (i, n) => { if (status) status.textContent = `Agrégation des semaines… ${i}/${n}`; });
+    const res = await fetchTops(_topsType, range, (p, n) => { if (status) status.textContent = `ListenBrainz : page ${p} — ${n.toLocaleString('fr-FR')} écoutes…`; });
     _topsCache[ck] = { ...res, fetchedAt: Date.now() };
   } catch (e) {
-    el.innerHTML = `<div class="empty"><div class="empty-icon">⚠️</div>Erreur last.fm : ${esc(e.message || String(e))}</div>`;
+    el.innerHTML = `<div class="empty"><div class="empty-icon">⚠️</div>Erreur ListenBrainz : ${esc(e.message || String(e))}</div>`;
     if (status) status.textContent = '';
     _topsLoading = false;
     return;
@@ -17275,7 +17582,9 @@ function _topsLookup(map, artist, title) {
   return null;
 }
 
-// Enrichit une entrée last.fm avec possession / genre / année / wishlist
+// Enrichit une entrée du top avec possession / genre / année / notes (structure seulement — les
+// notes perso sont relues en direct au rendu, voir topsNotes(), pour refléter une note posée
+// pendant la session sans attendre une invalidation du cache).
 function topsEnrich(type, it, wishKeys) {
   const idx = topsIndexes();
   const out = { ...it, owned: null, ownedCount: 0, genre: '', year: null, inWish: false };
@@ -17292,42 +17601,125 @@ function topsEnrich(type, it, wishKeys) {
     let list = [];
     for (const av of artistVariants(it.artist)) { const l = idx.albumsByArtist.get(av); if (l) { list = l; break; } }
     out.ownedCount = list.length;
+    out.ownedList = list;
     const gc = {};
     list.forEach(a => (a.genre || '').split(/[;,/]/).map(g => g.trim()).filter(Boolean).forEach(g => { gc[g] = (gc[g] || 0) + 1; }));
     out.genres = Object.entries(gc).sort((x, y) => y[1] - x[1]).map(e => e[0]);
     out.genre = out.genres.join(', ');
+    // Note RYM d'un artiste = moyenne des notes RYM de ses albums possédés
+    const ryms = list.map(a => (lookupRym(a.artist, a.album, a.id) || lookupRym(cleanDiscogsArtist(a.artist), a.album, a.id))?.rating || 0).filter(v => v > 0);
+    out.rym = ryms.length ? ryms.reduce((s, v) => s + v, 0) / ryms.length : 0;
   } else {
     const a = _topsLookup(idx.trackToAlbum, it.artist, it.name);
-    const isIso = !a && !!_topsLookup(idx.isolated, it.artist, it.name);
-    out.owned = a || (isIso ? { isolated: true } : null);
+    const iso = !a ? _topsLookup(idx.isolated, it.artist, it.name) : null;
+    out.owned = a || (iso ? { isolated: true } : null);
     out.album = a;
+    out.isoTrack = iso;
+    if (a) {
+      const tn = normalizeKey('', it.name).replace('|||', '');
+      const t = (albumTracksCache[a.id] || []).find(x => x.title && normalizeKey('', x.title).replace('|||', '') === tn);
+      out.trackTitle = t?.title || null;
+    }
     out.genre = a?.genre || '';
     out.year = a ? (originalYearOf(a) || null) : null;
+    out.rym = 0; // pas de note RYM par morceau
   }
   return out;
 }
 
-function renderTops() {
-  if (_topsType === 'rediscover') { renderRediscover(); return; }
-  const el = document.getElementById('tops-list');
-  if (!el) return;
+// Enrichissement mémorisé par entrée de cache, recalculé dès que _cache est invalidé (nouvel
+// objet) — « depuis le début » peut compter des dizaines de milliers d'entrées.
+function topsEnrichedRows(cached, type) {
+  if (cached._enr && cached._enrFor === _cache && cached._enrType === type) return cached._enr;
+  const noWish = new Set();
+  cached._enr = cached.items.map((it, i) => ({ ...topsEnrich(type, it, noWish), rank: i + 1 }));
+  cached._enrFor = _cache;
+  cached._enrType = type;
+  return cached._enr;
+}
+
+// Notes d'une ligne, lues en direct : { perso, rym } sur 5
+function topsNotes(type, r) {
+  if (type === 'albums') return { perso: r.owned?.note || 0, rym: r.rym || 0 };
+  if (type === 'tracks') {
+    let perso = 0;
+    if (r.album && r.trackTitle) perso = getAlbumTrackRating(r.album.id, r.trackTitle) || 0;
+    else if (r.isoTrack) perso = r.isoTrack.note || 0;
+    return { perso, rym: 0 };
+  }
+  const notes = (r.ownedList || []).map(a => a.note || 0).filter(v => v > 0);
+  return { perso: notes.length ? notes.reduce((s, v) => s + v, 0) / notes.length : 0, rym: r.rym || 0 };
+}
+
+function topsPickNote(n, src) {
+  if (src === 'perso') return n.perso;
+  if (src === 'rym') return n.rym;
+  if (src === 'mix') return n.perso && n.rym ? (n.perso + n.rym) / 2 : (n.perso || n.rym);
+  return n.perso || n.rym; // 'persoFirst'
+}
+
+// Réglages du classement, mémorisés (localStorage)
+const TOPS_RANK_LS = 'terant_tops_rank';
+function topsRankSettings() {
+  const g = id => document.getElementById(id);
+  return {
+    sort: g('tops-sort')?.value || 'plays',
+    weight: Math.min(100, Math.max(0, parseInt(g('tops-weight')?.value ?? '50', 10) || 0)),
+    src: g('tops-note-src')?.value || 'persoFirst',
+    onlyRated: !!g('tops-only-rated')?.checked,
+  };
+}
+function restoreTopsRankSettings() {
+  try {
+    const s = JSON.parse(localStorage.getItem(TOPS_RANK_LS) || 'null');
+    if (!s) return;
+    const g = id => document.getElementById(id);
+    if (g('tops-sort') && s.sort) g('tops-sort').value = s.sort;
+    if (g('tops-weight') && s.weight != null) g('tops-weight').value = s.weight;
+    if (g('tops-note-src') && s.src) g('tops-note-src').value = s.src;
+    if (g('tops-only-rated')) g('tops-only-rated').checked = !!s.onlyRated;
+  } catch (e) {}
+}
+function onTopsRankChange() {
+  const s = topsRankSettings();
+  try { localStorage.setItem(TOPS_RANK_LS, JSON.stringify(s)); } catch (e) {}
+  const g = id => document.getElementById(id);
+  if (g('tops-weight-wrap')) g('tops-weight-wrap').style.display = s.sort === 'combo' ? 'inline-flex' : 'none';
+  if (g('tops-note-src')) g('tops-note-src').style.display = s.sort === 'plays' ? 'none' : '';
+  if (g('tops-weight-label')) g('tops-weight-label').textContent = `Écoutes ${100 - s.weight} % · Notes ${s.weight} %`;
+  renderTops();
+}
+
+// Filtre + classement de la vue courante (partagé par l'affichage et l'export CSV)
+function topsComputeRows() {
   const range = topsRange();
   const cached = _topsCache[_topsType + '|' + range.key];
-  if (!cached) { loadTops(); return; }
-  const genreF = (document.getElementById('tops-filter-genre')?.value || '').toLowerCase();
-  const yMin = parseInt(document.getElementById('tops-filter-ymin')?.value || '', 10);
-  const yMax = parseInt(document.getElementById('tops-filter-ymax')?.value || '', 10);
-  const own = document.getElementById('tops-filter-owned')?.value || '';
-  const q = (document.getElementById('tops-filter-q')?.value || '').toLowerCase().trim();
-  const limit = parseInt(document.getElementById('tops-limit')?.value || '50', 10);
+  if (!cached) return null;
+  const val = id => document.getElementById(id)?.value || '';
+  const genreF = val('tops-filter-genre').toLowerCase();
+  const yMin = parseInt(val('tops-filter-ymin'), 10);
+  const yMax = parseInt(val('tops-filter-ymax'), 10);
+  const own = val('tops-filter-owned');
+  const qArtist = val('tops-filter-artist').toLowerCase().trim();
+  const qTitle = val('tops-filter-title').toLowerCase().trim();
+  const persoOp = val('tops-filter-perso-op'), persoVal = val('tops-filter-perso-val');
+  const rymOp = val('tops-filter-rym-op'), rymVal = val('tops-filter-rym-val');
+  const S = topsRankSettings();
   const wishKeys = new Set(wishlist.map(w => normalizeKey(w.artist, w.album)));
   const yearApplies = _topsType !== 'artists' && (!isNaN(yMin) || !isNaN(yMax));
-  const prevRanks = topsPrevRanks();
 
-  // Le rang last.fm d'origine est conservé (#), même quand les filtres masquent des entrées
-  let rows = cached.items.map((it, i) => ({ ...topsEnrich(_topsType, it, wishKeys), rank: i + 1 }));
+  // Le rang par écoutes d'origine (#) est conservé, même quand les filtres masquent des entrées
+  let rows = topsEnrichedRows(cached, _topsType).map(r => {
+    const n = topsNotes(_topsType, r);
+    return { ...r, perso: n.perso, rymN: n.rym, noteUsed: topsPickNote(n, S.src),
+             inWish: _topsType === 'albums' && wishKeys.has(normalizeKey(r.artist, r.name)) };
+  });
   rows = rows.filter(r => {
-    if (q && !(r.artist + ' ' + r.name).toLowerCase().includes(q)) return false;
+    if (qArtist && !(r.artist || '').toLowerCase().includes(qArtist)) return false;
+    if (qTitle && _topsType !== 'artists') {
+      const hay = (r.name + ' ' + (_topsType === 'tracks' && r.album ? r.album.album : '')).toLowerCase();
+      if (!hay.includes(qTitle)) return false;
+    }
     if (genreF && !(r.genre || '').toLowerCase().includes(genreF)) return false;
     if (yearApplies) {
       if (!r.year) return false;
@@ -17338,8 +17730,35 @@ function renderTops() {
     if (own === 'owned' && !isOwned) return false;
     if (own === 'missing' && isOwned) return false;
     if (own === 'wish' && !r.inWish) return false;
+    if (!matchNoteFilter(persoOp, persoVal, r.perso)) return false;
+    if (!matchNoteFilter(rymOp, rymVal, r.rymN)) return false;
+    if (S.onlyRated && !(r.noteUsed > 0)) return false;
     return true;
   });
+
+  // Classement. Combiné : score = (1 − w) × écoutes normalisées + w × note / 5, écoutes passées
+  // en log (sinon un album écouté 800 fois écrase tout) et rapportées au max des lignes filtrées.
+  if (S.sort === 'combo') {
+    const maxPlays = Math.max(1, ...rows.map(r => r.plays));
+    const lm = Math.log1p(maxPlays), w = S.weight / 100;
+    rows.forEach(r => { r.score = (1 - w) * (Math.log1p(r.plays) / lm) + w * ((r.noteUsed || 0) / 5); });
+    rows.sort((a, b) => b.score - a.score || b.plays - a.plays);
+  } else if (S.sort === 'note') {
+    rows.sort((a, b) => (b.noteUsed || 0) - (a.noteUsed || 0) || b.plays - a.plays);
+  }
+  return { rows, cached, range, settings: S };
+}
+
+function renderTops() {
+  if (_topsType === 'rediscover') { renderRediscover(); return; }
+  const el = document.getElementById('tops-list');
+  if (!el) return;
+  const R = topsComputeRows();
+  if (!R) { loadTops(); return; }
+  const { rows, cached, range, settings: S } = R;
+  const limit = parseInt(document.getElementById('tops-limit')?.value || '50', 10);
+  const prevRanks = topsPrevRanks();
+  const reranked = S.sort !== 'plays';
 
   const total = rows.length;
   const shown = rows.slice(0, limit);
@@ -17347,15 +17766,20 @@ function renderTops() {
   const status = document.getElementById('tops-status');
   if (status) {
     const age = Math.round((Date.now() - cached.fetchedAt) / 60000);
-    const src = cached.source === 'weekly' ? ' · agrégé semaine par semaine' : '';
-    status.textContent = `${range.label} · ${cached.items.length} ${_topsType === 'albums' ? 'albums' : _topsType === 'artists' ? 'artistes' : 'morceaux'} · ${totalPlays.toLocaleString('fr-FR')} écoutes${src} · ${total !== cached.items.length ? total + ' après filtres · ' : ''}${age < 1 ? 'à l’instant' : 'il y a ' + age + ' min'}`;
+    const src = cached.source === 'local' ? ' · compteurs locaux (historique complet)' : cached.source === 'listenbrainz' ? ' · ListenBrainz' : '';
+    const how = S.sort === 'combo' ? ` · classement combiné (écoutes ${100 - S.weight} % / notes ${S.weight} %)` : S.sort === 'note' ? ' · classé par note' : '';
+    status.textContent = `${range.label} · ${cached.items.length.toLocaleString('fr-FR')} ${_topsType === 'albums' ? 'albums' : _topsType === 'artists' ? 'artistes' : 'morceaux'} · ${totalPlays.toLocaleString('fr-FR')} écoutes${src}${how} · ${total !== cached.items.length ? total.toLocaleString('fr-FR') + ' après filtres · ' : ''}${age < 1 ? 'à l’instant' : 'il y a ' + age + ' min'}`;
   }
   if (!shown.length) {
-    el.innerHTML = `<div class="empty"><div class="empty-icon">🕳️</div>${cached.items.length ? 'Aucun résultat avec ces filtres.' : 'last.fm n’a rien renvoyé pour cette période.'}${cached.items.length >= TOPS_FETCH_LIMIT ? '<div style="font-size:11px;margin-top:6px">(filtres appliqués aux ' + TOPS_FETCH_LIMIT + ' premiers de la période)</div>' : ''}</div>`;
+    const emptyMsg = cached.items.length ? 'Aucun résultat avec ces filtres.'
+      : cached.source === 'listenbrainz' ? 'ListenBrainz n’a aucune écoute sur cette période.<div style="font-size:11px;margin-top:6px">Si ton historique last.fm n’a pas été importé dans ListenBrainz, seules les périodes récentes sont disponibles — « Depuis le début » reste complet.</div>'
+      : 'Aucune écoute enregistrée.';
+    el.innerHTML = `<div class="empty"><div class="empty-icon">🕳️</div>${emptyMsg}</div>`;
     return;
   }
   const maxPlays = Math.max(...shown.map(r => r.plays), 1);
-  el.innerHTML = shown.map(r => {
+  const fmtNote = v => Number.isInteger(v * 2) ? v.toFixed(1) : v.toFixed(2);
+  el.innerHTML = shown.map((r, i) => {
     const cover = _topsType === 'albums' && r.owned?.cover_url ? albumAvatar(r.owned)
       : r.image ? `<img src="${escAttr(r.image)}" alt="" loading="lazy" referrerpolicy="no-referrer" style="width:100%;height:100%;object-fit:cover" onerror="this.remove()">`
       : initials(r.artist);
@@ -17370,8 +17794,12 @@ function renderTops() {
     if (r.inWish) badges.push('<span class="badge badge-stock" style="color:#ff8ecb;border-color:rgba(255,105,180,0.25)">🎯 wishlist</span>');
     const meta = [r.year || '', (r.genre || '').split(/[;,]/)[0].trim(), _topsType === 'tracks' && r.album ? r.album.album : '']
       .filter(Boolean).map(esc).join(' · ');
-    const notes = _topsType === 'albums' && (r.note || r.rym)
-      ? `<span style="font-family:var(--mono);font-size:11px;color:var(--text3)">${r.note ? `<span style="color:var(--accent)">${r.note.toFixed(1)}★</span>` : ''}${r.note && r.rym ? ' · ' : ''}${r.rym ? `<span style="color:var(--amber)">RYM ${r.rym.toFixed(2)}</span>` : ''}</span>` : '';
+    const avgHint = _topsType === 'artists' ? ' title="Moyenne des albums possédés"' : '';
+    const noteParts = [];
+    if (r.perso) noteParts.push(`<span style="color:var(--accent)"${avgHint}>${fmtNote(r.perso)}★</span>`);
+    if (r.rymN) noteParts.push(`<span style="color:var(--amber)"${avgHint}>RYM ${r.rymN.toFixed(2)}</span>`);
+    if (S.sort === 'combo') noteParts.push(`<span title="Score combiné (0 → 1)">score ${r.score.toFixed(2)}</span>`);
+    const notes = noteParts.length ? `<span style="font-family:var(--mono);font-size:11px;color:var(--text3)">${noteParts.join(' · ')}</span>` : '';
     const title = _topsType === 'artists' ? artistLink(r.artist) : esc(r.name);
     const sub = _topsType === 'artists' ? '' : artistLink(r.artist);
     const openOwned = _topsType === 'albums' && r.owned ? `editAlbum('${sid(r.owned.id)}')` : '';
@@ -17382,8 +17810,13 @@ function renderTops() {
       _topsType === 'albums' && !r.owned && !r.inWish
         ? `<button class="btn btn-sm" onclick="event.stopPropagation();topsAddToWishlist('${sid(r.artist)}','${sid(r.name)}',${r.plays})" title="Ajouter à la wishlist">🎯</button>` : '',
     ].join('');
+    // Rang affiché : position dans le classement choisi ; le rang par écoutes reste visible dessous
+    const delta = prevRanks ? rankDeltaBadge(r.rank, prevRanks.map.get(normalizeKey(r.artist, _topsType === 'artists' ? '' : r.name))) : '';
+    const rankCell = reranked
+      ? `${i + 1}<br><span title="Rang par écoutes" style="font-size:10px;color:var(--text3)">#${r.rank}</span>${delta ? ' ' + delta : ''}`
+      : `${r.rank}${delta ? '<br>' + delta : ''}`;
     return `<div style="${TOPS_ROW_CSS}${openOwned ? 'cursor:pointer;' : ''}" ${openOwned ? `onclick="${openOwned}"` : ''} onmouseover="this.style.borderColor='var(--border2)'" onmouseout="this.style.borderColor='var(--border)'">
-      <div style="font-family:var(--mono);font-size:13px;color:var(--text3);width:34px;text-align:right;flex-shrink:0;line-height:1.2">${r.rank}${prevRanks ? '<br>' + rankDeltaBadge(r.rank, prevRanks.map.get(normalizeKey(r.artist, _topsType === 'artists' ? '' : r.name))) : ''}</div>
+      <div style="font-family:var(--mono);font-size:13px;color:var(--text3);width:40px;text-align:right;flex-shrink:0;line-height:1.2">${rankCell}</div>
       <div class="artist-avatar" style="width:40px;height:40px">${cover}</div>
       <div style="flex:1;min-width:0">
         <div style="font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${title}</div>
@@ -17396,7 +17829,7 @@ function renderTops() {
       </div>
       <div style="display:flex;gap:4px;flex-shrink:0" onclick="event.stopPropagation()">${actions}</div>
     </div>`;
-  }).join('') + (total > limit ? `<div style="text-align:center;color:var(--text3);font-size:12px;padding:10px">… ${total - limit} autre(s) — augmente la limite d’affichage</div>` : '')
+  }).join('') + (total > limit ? `<div style="text-align:center;color:var(--text3);font-size:12px;padding:10px">… ${(total - limit).toLocaleString('fr-FR')} autre(s) — augmente la limite d’affichage</div>` : '')
     + topsDroppedHtml(prevRanks, cached);
 }
 
@@ -17419,8 +17852,14 @@ function topsAddToWishlist(artistSid, albumSid, plays) {
 }
 
 function resetTopsFilters() {
-  ['tops-filter-genre', 'tops-filter-ymin', 'tops-filter-ymax', 'tops-filter-owned', 'tops-filter-q'].forEach(id => { const e = document.getElementById(id); if (e) e.value = ''; });
-  renderTops();
+  ['tops-filter-genre', 'tops-filter-ymin', 'tops-filter-ymax', 'tops-filter-owned', 'tops-filter-artist', 'tops-filter-title',
+   'tops-filter-perso-op', 'tops-filter-perso-val', 'tops-filter-rym-op', 'tops-filter-rym-val']
+    .forEach(id => { const e = document.getElementById(id); if (e) e.value = ''; });
+  onNoteOpChange('tops-filter-perso-op', 'tops-filter-perso-val');
+  onNoteOpChange('tops-filter-rym-op', 'tops-filter-rym-val');
+  const only = document.getElementById('tops-only-rated');
+  if (only) only.checked = false;
+  onTopsRankChange(); // garde le mode de classement et le poids, re-rend la liste
 }
 
 function exportTopsCSV() {
@@ -17429,19 +17868,25 @@ function exportTopsCSV() {
     if (!R) return;
     const rows = [['Artiste', 'Album', 'Année', 'Genre', 'Note perso', 'Note RYM', 'Écoutes totales']];
     R.rows.forEach(({ a, rym }) => rows.push([a.artist, a.album, originalYearOf(a) || '', a.genre || '', a.note || '', rym || '', a.plays || 0]));
-    download(`a_redecouvrir_${rediscoverPeriod()}.csv`, '\uFEFF' + rows.map(toCSVRow).join('\n'), 'text/csv;charset=utf-8');
+    download(`a_redecouvrir_${rediscoverPeriod()}.csv`, '﻿' + rows.map(toCSVRow).join('\n'), 'text/csv;charset=utf-8');
     return;
   }
-  const range = topsRange();
-  const cached = _topsCache[_topsType + '|' + range.key];
-  if (!cached) return;
-  const wishKeys = new Set(wishlist.map(w => normalizeKey(w.artist, w.album)));
-  const rows = [['Rang', 'Artiste', _topsType === 'artists' ? '' : 'Titre', 'Écoutes', 'Possédé', 'Genre', 'Année']];
-  cached.items.forEach((it, i) => {
-    const r = topsEnrich(_topsType, it, wishKeys);
-    rows.push([i + 1, r.artist, _topsType === 'artists' ? '' : r.name, r.plays, (_topsType === 'artists' ? r.ownedCount : !!r.owned) ? 'oui' : 'non', r.genre || '', r.year || '']);
+  // Exporte la liste telle qu'affichée : filtres et classement appliqués (sans la limite d'affichage)
+  const R = topsComputeRows();
+  if (!R) return;
+  const combo = R.settings.sort === 'combo';
+  const head = ['Position', 'Rang écoutes', 'Artiste', _topsType === 'artists' ? '' : 'Titre', 'Écoutes', 'Note perso', 'Note RYM'];
+  if (combo) head.push('Score');
+  head.push('Possédé', 'Genre', 'Année');
+  const rows = [head];
+  R.rows.forEach((r, i) => {
+    const line = [i + 1, r.rank, r.artist, _topsType === 'artists' ? '' : r.name, r.plays,
+      r.perso ? Math.round(r.perso * 100) / 100 : '', r.rymN ? Math.round(r.rymN * 100) / 100 : ''];
+    if (combo) line.push(Math.round(r.score * 1000) / 1000);
+    line.push((_topsType === 'artists' ? r.ownedCount : !!r.owned) ? 'oui' : 'non', r.genre || '', r.year || '');
+    rows.push(line);
   });
-  download(`tops_${_topsType}_${range.key}.csv`, '﻿' + rows.map(toCSVRow).join('\n'), 'text/csv;charset=utf-8');
+  download(`tops_${_topsType}_${R.range.key}_${R.settings.sort}.csv`, '﻿' + rows.map(toCSVRow).join('\n'), 'text/csv;charset=utf-8');
 }
 
 // ===================== TOAST « ANNULER » (v2026.10.24-02) =====================
@@ -18010,7 +18455,7 @@ async function loadRetro(force) {
   _retroYear = y;
   const el = document.getElementById('retro-content');
   if (!el) return;
-  if (!_lastfmUser || !_lastfmApiKey) { el.innerHTML = '<div class="empty">Configure last.fm dans Import / Export d’abord.</div>'; return; }
+  if (!getListenBrainzUser()) { el.innerHTML = '<div class="empty">Renseigne ton utilisateur ListenBrainz dans Import / Export d’abord.</div>'; return; }
   if (_retroLoading) return;
   const range = retroYearRange(y), prev = retroYearRange(y - 1);
   const need = [['albums', range], ['artists', range], ['tracks', range], ['artists', prev]]
@@ -18018,16 +18463,17 @@ async function loadRetro(force) {
   const status = document.getElementById('retro-status');
   if (need.length || force || _retroTotals[y] == null) {
     _retroLoading = true;
-    el.innerHTML = '<div class="empty"><div class="empty-icon">⏳</div>Chargement de l’année depuis last.fm…</div>';
+    el.innerHTML = '<div class="empty"><div class="empty-icon">⏳</div>Chargement de l’année depuis ListenBrainz…</div>';
     try {
       if (force || _retroTotals[y] == null) {
-        const d = await lfmGet({ method: 'user.getrecenttracks', from: range.from, to: range.to, limit: 1 });
-        _retroTotals[y] = parseInt(d.recenttracks?.['@attr']?.total, 10) || 0;
+        // Une seule récupération des écoutes de l'année, réutilisée ensuite par les 3 tops
+        const ls = await lbFetchListensRange(range.from, range.to, (p, n) => { if (status) status.textContent = `Écoutes ${range.label} : page ${p} — ${n.toLocaleString('fr-FR')}…`; });
+        _retroTotals[y] = ls.length;
       }
       for (let i = 0; i < need.length; i++) {
         const [t, r] = need[i];
         if (status) status.textContent = `Chargement ${i + 1}/${need.length} — ${t === 'albums' ? 'albums' : t === 'artists' ? 'artistes' : 'morceaux'} ${r.label}…`;
-        const res = await fetchTops(t, r, (k, nn) => { if (status) status.textContent = `Chargement ${i + 1}/${need.length} — ${r.label}, semaine ${k}/${nn}…`; });
+        const res = await fetchTops(t, r, (k, nn) => { if (status) status.textContent = `Chargement ${i + 1}/${need.length} — ${r.label}, page ${k} — ${nn.toLocaleString('fr-FR')} écoutes…`; });
         _topsCache[t + '|' + r.key] = { ...res, fetchedAt: Date.now() };
       }
     } catch (e) {
@@ -18220,7 +18666,7 @@ async function ensureTopsPrev() {
   const status = document.getElementById('tops-status');
   if (status) status.textContent = `Comparaison : chargement de ${prev.label}…`;
   try {
-    const res = await fetchTops(_topsType, prev, (i, n) => { if (status) status.textContent = `Comparaison : ${prev.label}, semaine ${i}/${n}…`; });
+    const res = await fetchTops(_topsType, prev, (p, n) => { if (status) status.textContent = `Comparaison : ${prev.label}, page ${p} — ${n.toLocaleString('fr-FR')} écoutes…`; });
     _topsCache[ck] = { ...res, fetchedAt: Date.now() };
   } catch (e) { toast('Comparaison indisponible : ' + (e.message || e), 'warn'); return null; }
   return _topsCache[ck];
@@ -18375,17 +18821,11 @@ function rediscoverPeriod() {
   return REDISCOVER_PERIODS.includes(p) ? p : '12month';
 }
 
+// v2026.12.08-02 : albums écoutés sur la période, agrégés depuis les écoutes ListenBrainz
+// (user.getTopAlbums de last.fm exige désormais un abonnement Pro).
 async function fetchAllTopAlbums(period, onProgress) {
-  const all = [];
-  for (let page = 1; page <= 5; page++) {
-    const d = await lfmGet({ method: 'user.gettopalbums', period, limit: 1000, page });
-    const items = _topsNormalize('albums', d.topalbums?.album);
-    all.push(...items);
-    const totalPages = parseInt(d.topalbums?.['@attr']?.totalPages, 10) || 1;
-    if (onProgress) onProgress(page, Math.min(totalPages, 5));
-    if (page >= totalPages || !items.length) break;
-  }
-  return all;
+  const res = await fetchTops('albums', { period }, onProgress);
+  return res.items;
 }
 
 async function loadRediscover(force) {
@@ -18399,7 +18839,7 @@ async function loadRediscover(force) {
   const status = document.getElementById('tops-status');
   el.innerHTML = '<div class="empty"><div class="empty-icon">⏳</div>Chargement des albums écoutés récemment…</div>';
   try {
-    const items = await fetchAllTopAlbums(period, (p, n) => { if (status) status.textContent = `Albums écoutés sur la période : page ${p}/${n}…`; });
+    const items = await fetchAllTopAlbums(period, (p, n) => { if (status) status.textContent = `Écoutes ListenBrainz de la période : page ${p} — ${n.toLocaleString('fr-FR')}…`; });
     _topsCache[ck] = { items, fetchedAt: Date.now(), source: 'top' };
   } catch (e) {
     el.innerHTML = `<div class="empty"><div class="empty-icon">⚠️</div>Erreur last.fm : ${esc(e.message || String(e))}</div>`;
@@ -18438,10 +18878,12 @@ function renderRediscover() {
   const genreF = (document.getElementById('tops-filter-genre')?.value || '').toLowerCase();
   const yMin = parseInt(document.getElementById('tops-filter-ymin')?.value || '', 10);
   const yMax = parseInt(document.getElementById('tops-filter-ymax')?.value || '', 10);
-  const q = (document.getElementById('tops-filter-q')?.value || '').toLowerCase().trim();
+  const qArtist = (document.getElementById('tops-filter-artist')?.value || '').toLowerCase().trim();
+  const qTitle = (document.getElementById('tops-filter-title')?.value || '').toLowerCase().trim();
   const limit = parseInt(document.getElementById('tops-limit')?.value || '50', 10);
   const rows = R.rows.filter(({ a }) => {
-    if (q && !(a.artist + ' ' + a.album).toLowerCase().includes(q)) return false;
+    if (qArtist && !(a.artist || '').toLowerCase().includes(qArtist)) return false;
+    if (qTitle && !(a.album || '').toLowerCase().includes(qTitle)) return false;
     if (genreF && !(a.genre || '').toLowerCase().includes(genreF)) return false;
     const y = originalYearOf(a);
     if (!isNaN(yMin) && !(y >= yMin)) return false;
