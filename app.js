@@ -685,6 +685,7 @@ async function loadLocalCollection() {
   setSaveIndicator('saved');
   updateLastSyncLabel();
   setTimeout(() => autoSyncLastfm(), 2000);
+  setTimeout(() => resumeRymDatingIfActive(), 8000);
   return loaded;
 }
 
@@ -1057,7 +1058,8 @@ async function saveToSupabase(opts) {
     if (rymData.length) {
       const rymRows = rymData.map(d => ({
         artist: d.artist, album: d.album, rating: d.rating,
-        ownership: d.ownership || null, year: d.year || null, genre: d.genre || null, updated_at: now
+        ownership: d.ownership || null, year: d.year || null, genre: d.genre || null,
+        rym_id: d.rymId || null, rym_type: d.rymType || null, updated_at: now
       }));
       await sbUpsert('rym_data', rymRows, 'artist,album');
     }
@@ -1322,7 +1324,8 @@ async function loadFromSupabase() {
     }
     rymData = rymAll.map(d => ({
       artist: d.artist, album: d.album, rating: d.rating,
-      ownership: d.ownership || '', year: d.year || '', genre: d.genre || ''
+      ownership: d.ownership || '', year: d.year || '', genre: d.genre || '',
+      rymId: d.rym_id || null, rymType: d.rym_type || ''
     }));
     // Reconstruire l'index immédiatement (version riche avec variantes artiste)
     delete _cache.rymIndex;
@@ -10873,6 +10876,10 @@ async function importRYMHtml(input) {
         const albumEl = row.querySelector('.or_q_album .album');
         if (!albumEl) return;
         const album = albumEl.textContent.trim();
+        // v2026.12.08-05 : identifiant RYM (ordre de création des fiches → sorties récentes datées
+        // en premier) et type de sortie (album / ep / comp / single…), lus dans le lien
+        const rymId = parseInt(((albumEl.getAttribute('title') || '').match(/Album(\d+)/) || [])[1], 10) || null;
+        const rymType = ((albumEl.getAttribute('href') || '').match(/\/release\/([a-z]+)\//) || [])[1] || '';
 
         if (!artist || !album) return;
 
@@ -10894,9 +10901,11 @@ async function importRYMHtml(input) {
         if (existing) {
           existing.rating = rating;
           existing.ownership = ownership;
+          if (rymId) existing.rymId = rymId;
+          if (rymType) existing.rymType = rymType;
           totalUpdated++;
         } else {
-          rymData.push({ artist, album, rating, year: '', genre: '', ownership });
+          rymData.push({ artist, album, rating, year: '', genre: '', ownership, rymId, rymType });
           totalNew++;
         }
       });
@@ -10920,6 +10929,8 @@ async function importRYMHtml(input) {
     updateNavBadges();
     saveToStorage();
     toast(`RYM : ${totalParsed} ratings importés`);
+    applyCachedYearsToRym();
+    refreshRymDatingInfo();
   }
 
   input.value = '';
@@ -17637,8 +17648,15 @@ function topsKnownYear(artist, album) {
   return releaseYearCache()[k]?.y || null;
 }
 
-// Recherche MusicBrainz d'un release-group par artiste + titre → année de 1re parution (ou null)
+// Recherche MusicBrainz d'un release-group par artiste + titre → année de 1re parution (ou null).
+// Cadence partagée (~1 req / 1,1 s) entre tous les appelants (Tops et datation RYM), pour ne
+// jamais dépasser la limite MusicBrainz même s'ils tournent en même temps.
+let _mbYearNextAt = 0;
 async function mbFindReleaseYear(artist, album) {
+  const now = Date.now();
+  const at = Math.max(now, _mbYearNextAt);
+  _mbYearNextAt = at + 1100;
+  if (at > now) await new Promise(r => setTimeout(r, at - now));
   const clean = s => String(s || '').replace(/["\\]/g, ' ').trim();
   const q = `releasegroup:"${clean(album)}" AND artist:"${clean(cleanDiscogsArtist(artist))}"`;
   const url = `https://musicbrainz.org/ws/2/release-group/?query=${encodeURIComponent(q)}&fmt=json&limit=5`;
@@ -17652,10 +17670,14 @@ async function mbFindReleaseYear(artist, album) {
   const list = data['release-groups'] || [];
   const tn = normalizeKey('', album).replace('|||', '');
   const avs = artistVariants(artist);
-  const sameArtist = rg => (rg['artist-credit'] || []).some(c => {
-    for (const v of artistVariants(c.name || c.artist?.name || '')) if (avs.has(v)) return true;
-    return false;
-  });
+  const sameArtist = rg => {
+    const credits = rg['artist-credit'] || [];
+    const joined = credits.map(c => (c.name || c.artist?.name || '') + (c.joinphrase || '')).join('');
+    return [joined, ...credits.map(c => c.name || c.artist?.name || '')].some(n => {
+      for (const v of artistVariants(n)) if (avs.has(v)) return true;
+      return false;
+    });
+  };
   // Titre identique une fois normalisé + artiste reconnu ; sinon seulement un score quasi parfait
   const hit = list.find(rg => normalizeKey('', rg.title || '').replace('|||', '') === tn && sameArtist(rg))
     || (list[0] && (list[0].score || 0) >= 98 && sameArtist(list[0]) ? list[0] : null);
@@ -17692,7 +17714,6 @@ async function topsResolveYears() {
   try {
     for (const it of todo) {
       if (_yearResolveAbort) break;
-      if (done > 0) await new Promise(r => setTimeout(r, 1100)); // ~1 req/s (MusicBrainz sans authentification)
       try {
         const y = await mbFindReleaseYear(it.artist, it.album);
         cache[it.k] = { y, t: Date.now() };
@@ -17715,6 +17736,139 @@ async function topsResolveYears() {
     refresh();
     toast(`📅 MusicBrainz : ${found} année(s) trouvée(s) sur ${done} recherche(s)`);
   }
+}
+
+// ===================== DATATION DES ALBUMS RYM PAR MUSICBRAINZ (v2026.12.08-05) =====================
+// Constat (page RYM fournie par Antoine) : la vue collection RYM enregistrée par Ctrl+S ne contient
+// AUCUNE date de parution — artiste, album, note, possession, tags seulement. Les 7 800 albums
+// RYM n'avaient donc jamais d'année, et le filtre « Parution » des Tops les écartait.
+// Décision d'Antoine : dater tout le RYM une fois pour toutes via MusicBrainz.
+// - Une requête release-group par album (mbFindReleaseYear), ~1 req/s : ~2 h 20 pour 7 800.
+// - Tourne en arrière-plan ; pause / reprise ; reprend tout seul au démarrage suivant si
+//   interrompu (onglet fermé). Rien n'est recherché deux fois : résultats (même négatifs,
+//   retentés après 30 jours) dans le cache des années de parution.
+// - L'année trouvée est aussi écrite dans rymData (r.year) → visible dans l'onglet RYM, persistée.
+// - Ordre : identifiant RYM décroissant quand il est connu (réimport des pages RYM) — RYM numérote
+//   ses fiches dans l'ordre de création, donc les sorties récentes (2026) sont datées en premier.
+const RYM_DATING_FLAG = 'terant_rym_dating_active';
+let _rymDatingRunning = false, _rymDatingAbort = false;
+
+function rymDatingTodo() {
+  const cache = releaseYearCache(), seen = new Set(), out = [];
+  rymData.forEach(r => {
+    if (!r.artist || !r.album || parseYearLoose(r.year)) return;
+    const k = normalizeKey(r.artist, r.album);
+    if (seen.has(k)) return;
+    seen.add(k);
+    const c = cache[k];
+    if (c && (c.y || Date.now() - (c.t || 0) < RELEASE_YEAR_RETRY_MS)) return;
+    out.push({ artist: r.artist, album: r.album, k, rymId: r.rymId || 0 });
+  });
+  out.sort((a, b) => (b.rymId || 0) - (a.rymId || 0));
+  return out;
+}
+
+// Reporte dans rymData les années déjà présentes dans le cache (ex. trouvées depuis les Tops)
+function applyCachedYearsToRym() {
+  const cache = releaseYearCache();
+  let n = 0;
+  rymData.forEach(r => {
+    if (parseYearLoose(r.year)) return;
+    const y = cache[normalizeKey(r.artist, r.album)]?.y;
+    if (y) { r.year = String(y); n++; }
+  });
+  return n;
+}
+
+function rymDatingStatus(txt, cls) {
+  const el = document.getElementById('status-rym-dating');
+  if (el) { el.textContent = txt; el.className = 'status' + (cls ? ' ' + cls : ''); }
+  const btn = document.getElementById('btn-rym-dating');
+  if (btn) btn.textContent = _rymDatingRunning ? '⏸ Pause datation' : '📅 Dater les albums RYM (MusicBrainz)';
+}
+
+function refreshRymDatingInfo() {
+  if (_rymDatingRunning) return;
+  const total = rymData.length;
+  const dated = rymData.filter(r => parseYearLoose(r.year)).length;
+  const todo = rymDatingTodo().length;
+  const eta = Math.ceil(todo * 1.15 / 60);
+  rymDatingStatus(`${dated.toLocaleString('fr-FR')} / ${total.toLocaleString('fr-FR')} albums RYM datés · ${todo.toLocaleString('fr-FR')} à chercher${todo ? ` (~${eta >= 60 ? Math.floor(eta / 60) + ' h ' + (eta % 60) + ' min' : eta + ' min'})` : ''}`);
+}
+
+async function startRymDating(opts = {}) {
+  if (_rymDatingRunning) { _rymDatingAbort = true; return; } // le bouton sert aussi de pause
+  const resumed = !!opts.resumed;
+  const fromCache = applyCachedYearsToRym();
+  const todo = rymDatingTodo();
+  if (!todo.length) {
+    try { localStorage.removeItem(RYM_DATING_FLAG); } catch (e) {}
+    if (fromCache) saveToStorage();
+    refreshRymDatingInfo();
+    if (!resumed) toast('Tous les albums RYM sont déjà datés ou déjà cherchés');
+    return;
+  }
+  _rymDatingRunning = true; _rymDatingAbort = false;
+  try { localStorage.setItem(RYM_DATING_FLAG, '1'); } catch (e) {}
+  const cache = releaseYearCache();
+  const byKey = new Map();
+  rymData.forEach(r => { const k = normalizeKey(r.artist, r.album); if (!byKey.has(k)) byKey.set(k, []); byKey.get(k).push(r); });
+  let done = 0, found = 0, errStreak = 0, sinceSave = 0;
+  const t0 = Date.now();
+  if (resumed) toast(`📅 Datation RYM reprise — ${todo.length.toLocaleString('fr-FR')} album(s) restant(s)`);
+  const persist = () => {
+    saveReleaseYearCache();
+    if (sinceSave) { saveToStorage(); sinceSave = 0; }
+    Object.values(_topsCache).forEach(c => { c._enr = null; c._rymOnly = null; });
+  };
+  try {
+    for (const it of todo) {
+      if (_rymDatingAbort) break;
+      try {
+        const y = await mbFindReleaseYear(it.artist, it.album);
+        errStreak = 0;
+        cache[it.k] = { y, t: Date.now() };
+        if (y) {
+          found++; sinceSave++;
+          (byKey.get(it.k) || []).forEach(r => { r.year = String(y); });
+        }
+      } catch (e) {
+        errStreak++;
+        console.warn('Datation RYM :', it.artist, '—', it.album, ':', e.message || e);
+        if (errStreak >= 8) { // MusicBrainz indisponible : on s'arrête, reprise au prochain démarrage
+          rymDatingStatus('⚠️ MusicBrainz ne répond plus — datation suspendue, reprise au prochain démarrage (ou relance le bouton).', 'err');
+          break;
+        }
+        await new Promise(r => setTimeout(r, 5000 * errStreak));
+        continue;
+      }
+      done++;
+      if (done % 10 === 0) saveReleaseYearCache();
+      if (sinceSave >= 50) persist();
+      const perItem = (Date.now() - t0) / done;
+      const left = Math.ceil((todo.length - done) * perItem / 60000);
+      rymDatingStatus(`Datation RYM : ${done.toLocaleString('fr-FR')} / ${todo.length.toLocaleString('fr-FR')} — ${found.toLocaleString('fr-FR')} année(s) trouvée(s) — encore ~${left >= 60 ? Math.floor(left / 60) + ' h ' + (left % 60) + ' min' : left + ' min'}`);
+    }
+  } finally {
+    _rymDatingRunning = false;
+    persist();
+    const finished = !_rymDatingAbort && done + 0 >= todo.length;
+    if (finished) { try { localStorage.removeItem(RYM_DATING_FLAG); } catch (e) {} }
+    else if (_rymDatingAbort) { try { localStorage.removeItem(RYM_DATING_FLAG); } catch (e) {} } // pause volontaire : pas de reprise auto
+    if (document.getElementById('sec-tops')?.classList.contains('active')) renderTops();
+    if (document.getElementById('sec-rym')?.classList.contains('active') && typeof renderRYM === 'function') renderRYM();
+    const msg = `${found.toLocaleString('fr-FR')} année(s) trouvée(s) sur ${done.toLocaleString('fr-FR')} album(s) cherché(s)`;
+    if (finished) { refreshRymDatingInfo(); toast(`📅 Datation RYM terminée — ${msg}`); }
+    else if (_rymDatingAbort) { refreshRymDatingInfo(); toast(`⏸ Datation RYM en pause — ${msg}`); }
+  }
+}
+
+// Reprise automatique si la datation a été interrompue par la fermeture de l'onglet
+function resumeRymDatingIfActive() {
+  let active = false;
+  try { active = localStorage.getItem(RYM_DATING_FLAG) === '1'; } catch (e) {}
+  if (active && rymData.length && !_rymDatingRunning) startRymDating({ resumed: true });
+  else refreshRymDatingInfo();
 }
 
 // Bandeau en tête de liste quand le filtre de parution masque des entrées sans année
