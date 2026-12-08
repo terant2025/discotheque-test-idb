@@ -197,7 +197,7 @@ function writeLocalCache() {
   }
   try {
     if (rymData.length) {
-      const payload = rymData.map(d => [d.artist, d.album, d.rating || 0, d.ownership || ''].join('\x1f')).join('\n');
+      const payload = rymData.map(d => [d.artist, d.album, d.rating || 0, d.ownership || '', d.year || '', d.genre || ''].join('\x1f')).join('\n');
       localStorage.setItem('discotheque_rym', payload);
     }
   } catch(e) {
@@ -1549,8 +1549,8 @@ function loadRymFromLocalStorage() {
       rymData = compact.map(d => ({ artist: d.a || d.artist, album: d.b || d.album, rating: d.r || d.rating, ownership: d.o || d.ownership || '' }));
     } else {
       rymData = raw.split('\n').filter(Boolean).map(line => {
-        const [artist, album, rating, ownership] = line.split('\x1f');
-        return { artist, album, rating: parseFloat(rating) || 0, ownership: ownership || '' };
+        const [artist, album, rating, ownership, year, genre] = line.split('\x1f');
+        return { artist, album, rating: parseFloat(rating) || 0, ownership: ownership || '', year: year || '', genre: genre || '' };
       });
     }
   } catch(e) {}
@@ -17325,6 +17325,8 @@ function setTopsType(t) {
   ['tops-filter-owned', 'tops-compare-wrap', 'tops-rank-wrap'].forEach(id => { const e = document.getElementById(id); if (e) e.style.display = t === 'rediscover' ? 'none' : ''; });
   const yr = document.getElementById('tops-year-filters');
   if (yr) yr.style.opacity = t === 'artists' ? '0.4' : '1';
+  const ir = document.getElementById('tops-include-rym-wrap');
+  if (ir) ir.style.display = t === 'albums' ? '' : 'none';
   loadTops();
 }
 
@@ -17610,18 +17612,25 @@ function saveReleaseYearCache() {
   catch (e) { console.warn('Cache des années de parution non écrit :', e.message || e); }
 }
 
+// Extrait une année à 4 chiffres d'une valeur libre : « 2026 », « 2026-03-14 », « 14 March 2026 »…
+// (parseInt seul lisait « 14 March 2026 » comme 14).
+function parseYearLoose(v) {
+  const m = String(v ?? '').match(/\b(1[89]\d{2}|20\d{2})\b/);
+  return m ? parseInt(m[1], 10) : null;
+}
+
 // Année connue sans réseau : album possédé → RYM → wishlist → cache MusicBrainz
 function topsKnownYear(artist, album) {
   if (!artist || !album) return null;
   const a = _topsLookup(topsIndexes().albumByKey, artist, album);
   if (a) return originalYearOf(a) || null;
   const rym = lookupRym(artist, album) || lookupRym(cleanDiscogsArtist(artist), album);
-  const ry = parseInt(rym?.year, 10);
+  const ry = parseYearLoose(rym?.year);
   if (ry) return ry;
   const k = normalizeKey(artist, album);
   if (!_cache.topsWishYear) {
     _cache.topsWishYear = new Map();
-    wishlist.forEach(w => { const y = parseInt(w.year, 10); if (y) _cache.topsWishYear.set(normalizeKey(w.artist, w.album), y); });
+    wishlist.forEach(w => { const y = parseYearLoose(w.year); if (y) _cache.topsWishYear.set(normalizeKey(w.artist, w.album), y); });
   }
   const wy = _cache.topsWishYear.get(k);
   if (wy) return wy;
@@ -17732,8 +17741,9 @@ function topsEnrich(type, it, wishKeys) {
     const rym = lookupRym(it.artist, it.name, a?.id) || lookupRym(cleanDiscogsArtist(it.artist), it.name, a?.id);
     out.owned = a;
     out.genre = a?.genre || rym?.genre || '';
-    out.year = a ? (originalYearOf(a) || null) : (parseInt(rym?.year, 10) || topsKnownYear(it.artist, it.name));
+    out.year = a ? (originalYearOf(a) || null) : (parseYearLoose(rym?.year) || topsKnownYear(it.artist, it.name));
     out.rym = rym?.rating || 0;
+    out.rymRef = rym || null;
     out.note = a?.note || 0;
     out.inWish = wishKeys.has(normalizeKey(it.artist, it.name));
   } else if (type === 'artists') {
@@ -17778,6 +17788,27 @@ function topsEnrichedRows(cached, type) {
   return cached._enr;
 }
 
+// v2026.12.08-04 : albums notés sur RYM absents des écoutes de la période (0 écoute). Sans eux,
+// un album de 2026 noté sur RYM mais pas encore écouté via last.fm / ListenBrainz n'apparaissait
+// jamais, même filtré sur sa parution ou classé par note. Rang par écoutes : aucun (« – »).
+function topsRymOnlyRows(cached) {
+  if (cached._rymOnly && cached._rymOnlyFor === _cache && cached._rymOnlyLen === rymData.length) return cached._rymOnly;
+  const used = new Set();
+  topsEnrichedRows(cached, 'albums').forEach(r => { if (r.rymRef) used.add(r.rymRef); });
+  const seen = new Set(), noWish = new Set(), out = [];
+  rymData.forEach(rr => {
+    if (!(rr.rating > 0) || !rr.artist || !rr.album || used.has(rr)) return;
+    const k = normalizeKey(rr.artist, rr.album);
+    if (seen.has(k)) return;
+    seen.add(k);
+    const e = topsEnrich('albums', { name: rr.album, artist: rr.artist, plays: 0, image: '', mbid: '' }, noWish);
+    if (e.rymRef && used.has(e.rymRef)) return; // même entrée RYM déjà rattachée à une écoute
+    out.push({ ...e, rank: null, rymOnly: true });
+  });
+  cached._rymOnly = out; cached._rymOnlyFor = _cache; cached._rymOnlyLen = rymData.length;
+  return out;
+}
+
 // Notes d'une ligne, lues en direct : { perso, rym } sur 5
 function topsNotes(type, r) {
   if (type === 'albums') return { perso: r.owned?.note || 0, rym: r.rym || 0 };
@@ -17807,6 +17838,7 @@ function topsRankSettings() {
     weight: Math.min(100, Math.max(0, parseInt(g('tops-weight')?.value ?? '50', 10) || 0)),
     src: g('tops-note-src')?.value || 'persoFirst',
     onlyRated: !!g('tops-only-rated')?.checked,
+    includeRym: g('tops-include-rym') ? !!g('tops-include-rym').checked : true,
   };
 }
 function restoreTopsRankSettings() {
@@ -17818,6 +17850,7 @@ function restoreTopsRankSettings() {
     if (g('tops-weight') && s.weight != null) g('tops-weight').value = s.weight;
     if (g('tops-note-src') && s.src) g('tops-note-src').value = s.src;
     if (g('tops-only-rated')) g('tops-only-rated').checked = !!s.onlyRated;
+    if (g('tops-include-rym') && s.includeRym != null) g('tops-include-rym').checked = !!s.includeRym;
   } catch (e) {}
 }
 function onTopsRankChange() {
@@ -17850,7 +17883,9 @@ function topsComputeRows() {
 
   const unknownYear = [];
   // Le rang par écoutes d'origine (#) est conservé, même quand les filtres masquent des entrées
-  let rows = topsEnrichedRows(cached, _topsType).map(r => {
+  let base = topsEnrichedRows(cached, _topsType);
+  if (_topsType === 'albums' && S.includeRym) base = base.concat(topsRymOnlyRows(cached));
+  let rows = base.map(r => {
     const n = topsNotes(_topsType, r);
     return { ...r, perso: n.perso, rymN: n.rym, noteUsed: topsPickNote(n, S.src),
              inWish: _topsType === 'albums' && wishKeys.has(normalizeKey(r.artist, r.name)) };
@@ -17906,12 +17941,13 @@ function renderTops() {
   const total = rows.length;
   const shown = rows.slice(0, limit);
   const totalPlays = cached.items.reduce((t, r) => t + r.plays, 0);
+  const rymOnlyCount = _topsType === 'albums' && S.includeRym ? topsRymOnlyRows(cached).length : 0;
   const status = document.getElementById('tops-status');
   if (status) {
     const age = Math.round((Date.now() - cached.fetchedAt) / 60000);
     const src = cached.source === 'local' ? ' · compteurs locaux (historique complet)' : cached.source === 'listenbrainz' ? ' · ListenBrainz' : '';
     const how = S.sort === 'combo' ? ` · classement combiné (écoutes ${100 - S.weight} % / notes ${S.weight} %)` : S.sort === 'note' ? ' · classé par note' : '';
-    status.textContent = `${range.label} · ${cached.items.length.toLocaleString('fr-FR')} ${_topsType === 'albums' ? 'albums' : _topsType === 'artists' ? 'artistes' : 'morceaux'} · ${totalPlays.toLocaleString('fr-FR')} écoutes${src}${how} · ${total !== cached.items.length ? total.toLocaleString('fr-FR') + ' après filtres · ' : ''}${age < 1 ? 'à l’instant' : 'il y a ' + age + ' min'}`;
+    status.textContent = `${range.label} · ${cached.items.length.toLocaleString('fr-FR')} ${_topsType === 'albums' ? 'albums' : _topsType === 'artists' ? 'artistes' : 'morceaux'} · ${totalPlays.toLocaleString('fr-FR')} écoutes${src}${rymOnlyCount ? ` · + ${rymOnlyCount.toLocaleString('fr-FR')} notés RYM sans écoute` : ''}${how} · ${total !== cached.items.length + rymOnlyCount ? total.toLocaleString('fr-FR') + ' après filtres · ' : ''}${age < 1 ? 'à l’instant' : 'il y a ' + age + ' min'}`;
   }
   if (!shown.length) {
     const emptyMsg = cached.items.length ? 'Aucun résultat avec ces filtres.'
@@ -17954,10 +17990,12 @@ function renderTops() {
         ? `<button class="btn btn-sm" onclick="event.stopPropagation();topsAddToWishlist('${sid(r.artist)}','${sid(r.name)}',${r.plays})" title="Ajouter à la wishlist">🎯</button>` : '',
     ].join('');
     // Rang affiché : position dans le classement choisi ; le rang par écoutes reste visible dessous
-    const delta = prevRanks ? rankDeltaBadge(r.rank, prevRanks.map.get(normalizeKey(r.artist, _topsType === 'artists' ? '' : r.name))) : '';
+    const delta = prevRanks && r.rank != null ? rankDeltaBadge(r.rank, prevRanks.map.get(normalizeKey(r.artist, _topsType === 'artists' ? '' : r.name))) : '';
+    const playsRank = r.rank != null ? `#${r.rank}` : '–';
     const rankCell = reranked
-      ? `${i + 1}<br><span title="Rang par écoutes" style="font-size:10px;color:var(--text3)">#${r.rank}</span>${delta ? ' ' + delta : ''}`
-      : `${r.rank}${delta ? '<br>' + delta : ''}`;
+      ? `${i + 1}<br><span title="${r.rank != null ? 'Rang par écoutes' : 'Aucune écoute sur la période'}" style="font-size:10px;color:var(--text3)">${playsRank}</span>${delta ? ' ' + delta : ''}`
+      : r.rank != null ? `${r.rank}${delta ? '<br>' + delta : ''}` : `<span title="Aucune écoute sur la période">–</span>`;
+    if (r.rymOnly) badges.push('<span class="badge badge-stock" title="Noté sur RYM, aucune écoute sur la période">RYM · 0 écoute</span>');
     return `<div style="${TOPS_ROW_CSS}${openOwned ? 'cursor:pointer;' : ''}" ${openOwned ? `onclick="${openOwned}"` : ''} onmouseover="this.style.borderColor='var(--border2)'" onmouseout="this.style.borderColor='var(--border)'">
       <div style="font-family:var(--mono);font-size:13px;color:var(--text3);width:40px;text-align:right;flex-shrink:0;line-height:1.2">${rankCell}</div>
       <div class="artist-avatar" style="width:40px;height:40px">${cover}</div>
@@ -18023,7 +18061,7 @@ function exportTopsCSV() {
   head.push('Possédé', 'Genre', 'Année');
   const rows = [head];
   R.rows.forEach((r, i) => {
-    const line = [i + 1, r.rank, r.artist, _topsType === 'artists' ? '' : r.name, r.plays,
+    const line = [i + 1, r.rank ?? '', r.artist, _topsType === 'artists' ? '' : r.name, r.plays,
       r.perso ? Math.round(r.perso * 100) / 100 : '', r.rymN ? Math.round(r.rymN * 100) / 100 : ''];
     if (combo) line.push(Math.round(r.score * 1000) / 1000);
     line.push((_topsType === 'artists' ? r.ownedCount : !!r.owned) ? 'oui' : 'non', r.genre || '', r.year || '');
