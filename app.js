@@ -17469,9 +17469,10 @@ async function lbFetchListensRange(from, to, onProgress) {
   return out;
 }
 
-function _topsAccumulate(m, k, name, artist, plays) {
+function _topsAccumulate(m, k, name, artist, plays, albumName) {
   const p = m.get(k);
-  if (p) p.plays += plays; else m.set(k, { name, artist, plays, image: '', mbid: '' });
+  if (p) { p.plays += plays; if (!p.albumName && albumName) p.albumName = albumName; }
+  else m.set(k, { name, artist, plays, image: '', mbid: '', ...(albumName ? { albumName } : {}) });
 }
 
 function topsAggregate(type, listens) {
@@ -17479,7 +17480,7 @@ function topsAggregate(type, listens) {
   listens.forEach(l => {
     if (!l.artist) return;
     if (type === 'albums') { if (l.album) _topsAccumulate(m, normalizeKey(l.artist, l.album), l.album, l.artist, 1); }
-    else if (type === 'tracks') { if (l.track) _topsAccumulate(m, normalizeKey(l.artist, l.track), l.track, l.artist, 1); }
+    else if (type === 'tracks') { if (l.track) _topsAccumulate(m, normalizeKey(l.artist, l.track), l.track, l.artist, 1, l.album); }
     else _topsAccumulate(m, normalizeKey(l.artist, ''), l.artist, l.artist, 1);
   });
   return [...m.values()].sort((a, b) => b.plays - a.plays);
@@ -17492,7 +17493,7 @@ function topsLocalOverall(type) {
   if (type === 'albums') {
     lastfmData.forEach(d => { if (d.artist && d.album) _topsAccumulate(m, normalizeKey(d.artist, d.album), d.album, d.artist, d.plays || 0); });
   } else if (type === 'tracks') {
-    Object.values(_lastfmTrackCounts).forEach(d => { if (d.artist && d.track) _topsAccumulate(m, normalizeKey(d.artist, d.track), d.track, d.artist, d.plays || 0); });
+    Object.values(_lastfmTrackCounts).forEach(d => { if (d.artist && d.track) _topsAccumulate(m, normalizeKey(d.artist, d.track), d.track, d.artist, d.plays || 0, d.album); });
   } else {
     const src = Object.values(_lastfmTrackCounts);
     // Les morceaux comptent aussi les scrobbles sans tag d'album → total artiste plus juste
@@ -17582,6 +17583,144 @@ function _topsLookup(map, artist, title) {
   return null;
 }
 
+// ===================== ANNÉE DE PARUTION DES ENTRÉES NON POSSÉDÉES (v2026.12.08-03) =====================
+// Signalé par Antoine : filtre « Parution 2026 » dans Tops → seuls les albums possédés sortaient.
+// Cause : pour un album non possédé, l'année ne venait que de RYM (ses propres notes) — un album
+// tout juste sorti, écouté mais ni possédé ni noté sur RYM, n'avait donc aucune année et le
+// filtre l'écartait. Les morceaux non possédés n'avaient jamais d'année.
+// Correctif : année connue sans réseau = album possédé → RYM → wishlist → cache MusicBrainz ;
+// et, à la demande (bouton dans la liste), recherche MusicBrainz release-group (artiste + titre,
+// ~1,1 s par requête) pour les entrées encore sans année. Résultats (même négatifs, retentés après
+// 30 jours) gardés en localStorage — chaque album n'est cherché qu'une fois.
+const RELEASE_YEAR_LS = 'terant_release_year_cache';
+const TOPS_YEAR_BATCH = 150;            // requêtes MusicBrainz max par clic (~3 min)
+const RELEASE_YEAR_RETRY_MS = 30 * 86400000;
+let _releaseYearCache = null;           // { normalizeKey(artiste, album): { y: 2026 | null, t: horodatage } }
+let _yearResolveRunning = false, _yearResolveAbort = false, _yearResolveProgress = '';
+
+function releaseYearCache() {
+  if (!_releaseYearCache) {
+    try { _releaseYearCache = JSON.parse(localStorage.getItem(RELEASE_YEAR_LS) || '{}') || {}; }
+    catch (e) { _releaseYearCache = {}; }
+  }
+  return _releaseYearCache;
+}
+function saveReleaseYearCache() {
+  try { localStorage.setItem(RELEASE_YEAR_LS, JSON.stringify(releaseYearCache())); }
+  catch (e) { console.warn('Cache des années de parution non écrit :', e.message || e); }
+}
+
+// Année connue sans réseau : album possédé → RYM → wishlist → cache MusicBrainz
+function topsKnownYear(artist, album) {
+  if (!artist || !album) return null;
+  const a = _topsLookup(topsIndexes().albumByKey, artist, album);
+  if (a) return originalYearOf(a) || null;
+  const rym = lookupRym(artist, album) || lookupRym(cleanDiscogsArtist(artist), album);
+  const ry = parseInt(rym?.year, 10);
+  if (ry) return ry;
+  const k = normalizeKey(artist, album);
+  if (!_cache.topsWishYear) {
+    _cache.topsWishYear = new Map();
+    wishlist.forEach(w => { const y = parseInt(w.year, 10); if (y) _cache.topsWishYear.set(normalizeKey(w.artist, w.album), y); });
+  }
+  const wy = _cache.topsWishYear.get(k);
+  if (wy) return wy;
+  return releaseYearCache()[k]?.y || null;
+}
+
+// Recherche MusicBrainz d'un release-group par artiste + titre → année de 1re parution (ou null)
+async function mbFindReleaseYear(artist, album) {
+  const clean = s => String(s || '').replace(/["\\]/g, ' ').trim();
+  const q = `releasegroup:"${clean(album)}" AND artist:"${clean(cleanDiscogsArtist(artist))}"`;
+  const url = `https://musicbrainz.org/ws/2/release-group/?query=${encodeURIComponent(q)}&fmt=json&limit=5`;
+  let res = await fetch(url);
+  if (res.status === 503 || res.status === 429) { // limite MusicBrainz : on souffle puis une seule relance
+    await new Promise(r => setTimeout(r, 5000));
+    res = await fetch(url);
+  }
+  if (!res.ok) throw new Error('MusicBrainz HTTP ' + res.status);
+  const data = await res.json();
+  const list = data['release-groups'] || [];
+  const tn = normalizeKey('', album).replace('|||', '');
+  const avs = artistVariants(artist);
+  const sameArtist = rg => (rg['artist-credit'] || []).some(c => {
+    for (const v of artistVariants(c.name || c.artist?.name || '')) if (avs.has(v)) return true;
+    return false;
+  });
+  // Titre identique une fois normalisé + artiste reconnu ; sinon seulement un score quasi parfait
+  const hit = list.find(rg => normalizeKey('', rg.title || '').replace('|||', '') === tn && sameArtist(rg))
+    || (list[0] && (list[0].score || 0) >= 98 && sameArtist(list[0]) ? list[0] : null);
+  const y = parseInt(String(hit?.['first-release-date'] || '').slice(0, 4), 10);
+  return y || null;
+}
+
+// Entrées masquées faute d'année qu'une recherche MusicBrainz peut encore compléter
+function topsYearCandidates(unknownRows) {
+  const cache = releaseYearCache(), seen = new Set(), out = [];
+  (unknownRows || []).forEach(r => {
+    const album = _topsType === 'albums' ? r.name : r.albumName;
+    if (!r.artist || !album) return;
+    const k = normalizeKey(r.artist, album);
+    if (seen.has(k)) return;
+    seen.add(k);
+    const c = cache[k];
+    if (c && (c.y || Date.now() - (c.t || 0) < RELEASE_YEAR_RETRY_MS)) return; // déjà tenté
+    out.push({ artist: r.artist, album, k });
+  });
+  return out; // déjà dans l'ordre du classement (les plus écoutés d'abord en mode Écoutes)
+}
+
+async function topsResolveYears() {
+  if (_yearResolveRunning) { _yearResolveAbort = true; return; }
+  const R = topsComputeRows();
+  if (!R) return;
+  const todo = topsYearCandidates(R.unknownYear).slice(0, TOPS_YEAR_BATCH);
+  if (!todo.length) { toast('Aucune entrée à chercher sur MusicBrainz'); return; }
+  _yearResolveRunning = true; _yearResolveAbort = false;
+  const cache = releaseYearCache();
+  let found = 0, done = 0, errors = 0;
+  const refresh = () => { Object.values(_topsCache).forEach(c => { c._enr = null; }); renderTops(); };
+  try {
+    for (const it of todo) {
+      if (_yearResolveAbort) break;
+      if (done > 0) await new Promise(r => setTimeout(r, 1100)); // ~1 req/s (MusicBrainz sans authentification)
+      try {
+        const y = await mbFindReleaseYear(it.artist, it.album);
+        cache[it.k] = { y, t: Date.now() };
+        if (y) found++;
+      } catch (e) {
+        errors++;
+        console.warn('Année MusicBrainz introuvable pour', it.artist, '—', it.album, ':', e.message || e);
+        if (errors >= 5 && errors > done / 2) { toast('MusicBrainz ne répond pas correctement — recherche interrompue', 'warn'); break; }
+      }
+      done++;
+      _yearResolveProgress = `${done}/${todo.length} — ${found} année(s) trouvée(s)`;
+      const p = document.getElementById('tops-year-progress');
+      if (p) p.textContent = _yearResolveProgress;
+      if (done % 10 === 0) { saveReleaseYearCache(); refresh(); }
+    }
+  } finally {
+    saveReleaseYearCache();
+    _yearResolveRunning = false;
+    _yearResolveProgress = '';
+    refresh();
+    toast(`📅 MusicBrainz : ${found} année(s) trouvée(s) sur ${done} recherche(s)`);
+  }
+}
+
+// Bandeau en tête de liste quand le filtre de parution masque des entrées sans année
+function topsYearNoticeHtml(unknownRows) {
+  if (!unknownRows || !unknownRows.length) return '';
+  const cand = topsYearCandidates(unknownRows).length;
+  const noAlbum = _topsType === 'tracks' ? unknownRows.filter(r => !r.albumName && !r.album).length : 0;
+  const btn = _yearResolveRunning
+    ? `<button class="btn btn-sm" onclick="topsResolveYears()">⏹ Arrêter</button> <span id="tops-year-progress" style="font-family:var(--mono)">${esc(_yearResolveProgress)}</span>`
+    : cand ? `<button class="btn btn-sm" onclick="topsResolveYears()" title="Recherche artiste + titre sur MusicBrainz, ~1 s par entrée, résultat mémorisé">🔎 Chercher l’année sur MusicBrainz (${Math.min(cand, TOPS_YEAR_BATCH)}${cand > TOPS_YEAR_BATCH ? ' sur ' + cand : ''})</button>` : '';
+  return `<div class="card" style="font-size:12px;color:var(--text2);display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:4px">
+    <span>📅 ${unknownRows.length.toLocaleString('fr-FR')} entrée(s) masquée(s) faute d’année de parution connue${noAlbum ? ` (dont ${noAlbum} morceau(x) sans album)` : ''}${!cand && !_yearResolveRunning ? ' — déjà cherchées sur MusicBrainz, sans résultat' : ''}.</span>${btn}
+  </div>`;
+}
+
 // Enrichit une entrée du top avec possession / genre / année / notes (structure seulement — les
 // notes perso sont relues en direct au rendu, voir topsNotes(), pour refléter une note posée
 // pendant la session sans attendre une invalidation du cache).
@@ -17593,7 +17732,7 @@ function topsEnrich(type, it, wishKeys) {
     const rym = lookupRym(it.artist, it.name, a?.id) || lookupRym(cleanDiscogsArtist(it.artist), it.name, a?.id);
     out.owned = a;
     out.genre = a?.genre || rym?.genre || '';
-    out.year = a ? (originalYearOf(a) || null) : (parseInt(rym?.year, 10) || null);
+    out.year = a ? (originalYearOf(a) || null) : (parseInt(rym?.year, 10) || topsKnownYear(it.artist, it.name));
     out.rym = rym?.rating || 0;
     out.note = a?.note || 0;
     out.inWish = wishKeys.has(normalizeKey(it.artist, it.name));
@@ -17621,7 +17760,8 @@ function topsEnrich(type, it, wishKeys) {
       out.trackTitle = t?.title || null;
     }
     out.genre = a?.genre || '';
-    out.year = a ? (originalYearOf(a) || null) : null;
+    // Morceau non possédé : année de son album (tag d'album des écoutes)
+    out.year = a ? (originalYearOf(a) || null) : (it.albumName ? topsKnownYear(it.artist, it.albumName) : null);
     out.rym = 0; // pas de note RYM par morceau
   }
   return out;
@@ -17708,6 +17848,7 @@ function topsComputeRows() {
   const wishKeys = new Set(wishlist.map(w => normalizeKey(w.artist, w.album)));
   const yearApplies = _topsType !== 'artists' && (!isNaN(yMin) || !isNaN(yMax));
 
+  const unknownYear = [];
   // Le rang par écoutes d'origine (#) est conservé, même quand les filtres masquent des entrées
   let rows = topsEnrichedRows(cached, _topsType).map(r => {
     const n = topsNotes(_topsType, r);
@@ -17721,11 +17862,6 @@ function topsComputeRows() {
       if (!hay.includes(qTitle)) return false;
     }
     if (genreF && !(r.genre || '').toLowerCase().includes(genreF)) return false;
-    if (yearApplies) {
-      if (!r.year) return false;
-      if (!isNaN(yMin) && r.year < yMin) return false;
-      if (!isNaN(yMax) && r.year > yMax) return false;
-    }
     const isOwned = _topsType === 'artists' ? r.ownedCount > 0 : !!r.owned;
     if (own === 'owned' && !isOwned) return false;
     if (own === 'missing' && isOwned) return false;
@@ -17733,6 +17869,12 @@ function topsComputeRows() {
     if (!matchNoteFilter(persoOp, persoVal, r.perso)) return false;
     if (!matchNoteFilter(rymOp, rymVal, r.rymN)) return false;
     if (S.onlyRated && !(r.noteUsed > 0)) return false;
+    // Année testée en dernier : on sait ainsi combien d'entrées ne sont écartées QUE faute d'année
+    if (yearApplies) {
+      if (!r.year) { unknownYear.push(r); return false; }
+      if (!isNaN(yMin) && r.year < yMin) return false;
+      if (!isNaN(yMax) && r.year > yMax) return false;
+    }
     return true;
   });
 
@@ -17746,7 +17888,7 @@ function topsComputeRows() {
   } else if (S.sort === 'note') {
     rows.sort((a, b) => (b.noteUsed || 0) - (a.noteUsed || 0) || b.plays - a.plays);
   }
-  return { rows, cached, range, settings: S };
+  return { rows, cached, range, settings: S, unknownYear };
 }
 
 function renderTops() {
@@ -17755,7 +17897,8 @@ function renderTops() {
   if (!el) return;
   const R = topsComputeRows();
   if (!R) { loadTops(); return; }
-  const { rows, cached, range, settings: S } = R;
+  const { rows, cached, range, settings: S, unknownYear } = R;
+  const yearNotice = topsYearNoticeHtml(unknownYear);
   const limit = parseInt(document.getElementById('tops-limit')?.value || '50', 10);
   const prevRanks = topsPrevRanks();
   const reranked = S.sort !== 'plays';
@@ -17774,12 +17917,12 @@ function renderTops() {
     const emptyMsg = cached.items.length ? 'Aucun résultat avec ces filtres.'
       : cached.source === 'listenbrainz' ? 'ListenBrainz n’a aucune écoute sur cette période.<div style="font-size:11px;margin-top:6px">Si ton historique last.fm n’a pas été importé dans ListenBrainz, seules les périodes récentes sont disponibles — « Depuis le début » reste complet.</div>'
       : 'Aucune écoute enregistrée.';
-    el.innerHTML = `<div class="empty"><div class="empty-icon">🕳️</div>${emptyMsg}</div>`;
+    el.innerHTML = yearNotice + `<div class="empty"><div class="empty-icon">🕳️</div>${emptyMsg}</div>`;
     return;
   }
   const maxPlays = Math.max(...shown.map(r => r.plays), 1);
   const fmtNote = v => Number.isInteger(v * 2) ? v.toFixed(1) : v.toFixed(2);
-  el.innerHTML = shown.map((r, i) => {
+  el.innerHTML = yearNotice + shown.map((r, i) => {
     const cover = _topsType === 'albums' && r.owned?.cover_url ? albumAvatar(r.owned)
       : r.image ? `<img src="${escAttr(r.image)}" alt="" loading="lazy" referrerpolicy="no-referrer" style="width:100%;height:100%;object-fit:cover" onerror="this.remove()">`
       : initials(r.artist);
