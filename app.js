@@ -10271,49 +10271,103 @@ document.getElementById('modal-rym-assoc').addEventListener('click', function(e)
 });
 
 
+// v2026.12.08-06 : import de l'export CSV RYM (« tairanteuh-music-export.csv »), réécrit.
+// Colonnes : RYM Album, First Name, Last Name, First Name localized, Last Name localized, Title,
+// Release_Date, Rating, Ownership, Purchase Date, Media Type.
+// Contrairement aux pages HTML (Ctrl+S), l'export porte la DATE DE PARUTION → plus besoin de
+// MusicBrainz pour les albums RYM. Corrections par rapport à l'ancienne version (qui n'avait plus
+// de bouton) :
+//  - note sur 10 dans l'export (6 = 3★) → divisée par 2 ;
+//  - FUSION avec rymData au lieu de tout remplacer (genre, type de sortie… conservés) ; l'export
+//    fait foi pour la note, l'année, la possession et l'identifiant ;
+//  - entités HTML décodées (« Rainy Miller &amp; Bianca Scout ») ;
+//  - albums possédés non notés gardés (« o », note 0) — l'onglet RYM « Non notés » s'en sert ;
+//  - possession : « o » → type de support (CD, MP3…) ou « Owned », comme le texte des pages HTML.
+function decodeHtmlEntities(s) {
+  if (!s || s.indexOf('&') < 0) return s || '';
+  return s.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|#39);/gi, (m, e) => {
+    const k = e.toLowerCase();
+    if (k === 'amp') return '&';
+    if (k === 'lt') return '<';
+    if (k === 'gt') return '>';
+    if (k === 'quot') return '"';
+    if (k === 'apos' || k === '#39') return "'";
+    const code = k.startsWith('#x') ? parseInt(k.slice(2), 16) : parseInt(k.slice(1), 10);
+    return Number.isFinite(code) ? String.fromCodePoint(code) : m;
+  });
+}
+
 async function importRYM(input) {
   const file = input.files[0]; if (!file) return;
   const status = document.getElementById('status-rym');
   status.textContent = 'Lecture…'; status.className = 'status';
   try {
     const text = await readFile(file);
-    const rows = parseCSV(text);
-    let imported = 0;
-    const parsed = [];
-    rows.forEach(row => {
-      // Colonnes export natif RYM :
-      // "RYM Rating","First Name","Last Name","Title","Release_Date","Genres","Labels","Catalog#","Review"
-      // Ou variante : "Rating","Artist","Album"
-      const rating = parseFloat(
-        row['rym rating'] || row['rating'] || row['note'] || '0'
-      );
-      if (!rating) return;
+    const rows = parseCSV(text.replace(/^﻿/, ''));
+    if (!rows.length) throw new Error('fichier vide');
+    const isRymExport = 'release_date' in rows[0] || 'rym album' in rows[0];
+    // Échelle : l'export RYM note sur 10 ; un CSV « maison » peut déjà être sur 5
+    const rawMax = Math.max(0, ...rows.map(r => parseFloat(r['rating'] || r['rym rating'] || r['note'] || '0') || 0));
+    const scale = isRymExport || rawMax > 5 ? 2 : 1;
 
-      // Nom artiste : soit colonne "Artist", soit "First Name" + "Last Name"
-      let artist = row['artist'] || row['artist name'] || '';
-      if (!artist) {
-        const fn = (row['first name'] || '').trim();
-        const ln = (row['last name'] || '').trim();
-        artist = [fn, ln].filter(Boolean).join(' ');
-      }
-
-      const album = row['title'] || row['album'] || row['album title'] || '';
-      if (!artist || !album) return;
-
-      const year = (row['release_date'] || row['year'] || '').slice(0, 4);
-      const genre = row['genres'] || row['genre'] || '';
-
-      parsed.push({ artist: artist.trim(), album: album.trim(), rating, year, genre });
-      imported++;
+    const byKey = new Map(), byId = new Map();
+    rymData.forEach(r => {
+      const k = normalizeKey(r.artist, r.album);
+      if (!byKey.has(k)) byKey.set(k, r);
+      if (r.rymId && !byId.has(r.rymId)) byId.set(r.rymId, r);
     });
 
-    rymData = parsed;
-    status.textContent = `✓ ${imported} ratings RYM chargés`;
+    let added = 0, updated = 0, skipped = 0, dated = 0;
+    rows.forEach(row => {
+      let artist = row['artist'] || row['artist name'] || '';
+      if (!artist) artist = [row['first name'], row['last name']].map(v => (v || '').trim()).filter(Boolean).join(' ');
+      artist = decodeHtmlEntities(artist).trim();
+      const album = decodeHtmlEntities(row['title'] || row['album'] || row['album title'] || '').trim();
+      if (!artist || !album) { skipped++; return; }
+
+      const rating = Math.round(((parseFloat(row['rym rating'] || row['rating'] || row['note'] || '0') || 0) / scale) * 2) / 2;
+      const ownRaw = (row['ownership'] || '').trim().toLowerCase();
+      const owned = ownRaw === 'o' || (ownRaw && ownRaw !== 'n' && ownRaw !== 'w' && ownRaw !== 'u');
+      const ownership = owned ? ((row['media type'] || '').trim() || 'Owned') : '';
+      // Ni noté ni possédé (catalogué seulement) : ignoré, comme l'import HTML
+      if (!rating && !owned) { skipped++; return; }
+      const y = parseYearLoose(row['release_date'] || row['year'] || '');
+      const year = y ? String(y) : '';
+      const genre = decodeHtmlEntities(row['genres'] || row['genre'] || '');
+      const rymId = parseInt(row['rym album'], 10) || null;
+
+      const k = normalizeKey(artist, album);
+      // Identifiant RYM d'abord (posé par l'import HTML) : les pages HTML écrivent parfois le titre
+      // ou l'artiste autrement (« 新しい日の誕生 [Birth of a New Day] », collaborations) — on garde
+      // alors le libellé déjà connu (associations manuelles indexées dessus) et on complète.
+      const ex = (rymId && byId.get(rymId)) || byKey.get(k);
+      if (ex) {
+        ex.rating = rating;
+        ex.ownership = ownership;
+        if (year) { if (!parseYearLoose(ex.year)) dated++; ex.year = year; }
+        if (genre) ex.genre = genre;
+        if (rymId) ex.rymId = rymId;
+        updated++;
+      } else {
+        const r = { artist, album, rating, year, genre, ownership, rymId, rymType: '' };
+        rymData.push(r);
+        byKey.set(k, r);
+        if (rymId) byId.set(rymId, r);
+        added++;
+        if (year) dated++;
+      }
+    });
+
+    const withYear = rymData.filter(r => parseYearLoose(r.year)).length;
+    status.textContent = `✓ Export RYM : ${added} ajouté(s), ${updated} mis à jour${skipped ? `, ${skipped} ignoré(s) (ni notés ni possédés)` : ''} — ${withYear.toLocaleString('fr-FR')} / ${rymData.length.toLocaleString('fr-FR')} albums RYM avec une année`;
     status.className = 'status ok';
+    delete _cache.rymIndex;
     renderRYM();
     updateNavBadges();
     saveToStorage();
-    toast(`RYM : ${imported} ratings importés`);
+    if (typeof refreshRymDatingInfo === 'function') refreshRymDatingInfo();
+    if (document.getElementById('sec-tops')?.classList.contains('active')) renderTops();
+    toast(`RYM : ${added + updated} albums importés, ${dated} nouvellement datés`);
   } catch(e) {
     status.textContent = 'Erreur : ' + e.message;
     status.className = 'status err';
@@ -17824,6 +17878,8 @@ async function startRymDating(opts = {}) {
   try {
     for (const it of todo) {
       if (_rymDatingAbort) break;
+      // Daté entre-temps (ex. import de l'export CSV RYM pendant la datation) : rien à chercher
+      if ((byKey.get(it.k) || []).some(r => parseYearLoose(r.year))) { done++; continue; }
       try {
         const y = await mbFindReleaseYear(it.artist, it.album);
         errStreak = 0;
