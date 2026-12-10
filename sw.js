@@ -23,6 +23,7 @@ const SHELL_FILES = [
   './index.html',
   './app.js',
   './styles.css',
+  './theme.css',
   './manifest.json',
   './icon-192.png',
   './icon-512.png',
