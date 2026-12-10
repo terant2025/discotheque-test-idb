@@ -58,9 +58,6 @@ let _genreEvolutionComputedAt = null;
 // fetchAllMarketplaceStats) — capturé automatiquement à chaque visite de l'onglet Valeur
 // collection, un seul point par mois (écrase le point du mois en cours s'il existe déjà).
 let marketValueHistory = []; // [{ month:'YYYY-MM', total, count, currency }]
-// Journal des ventes (v2026.10.24-01) — persisté dans meta.sales_log_data, indépendant de la
-// fiche album (qui disparaîtra au réimport Discogs une fois le CD retiré de la collection).
-let salesLog = []; // [{ id, albumId, artist, album, year, label, catno, discogsId, price, currency, soldAt:'YYYY-MM-DD', channel, estimate, estimateCurrency, notes }]
 let modalNote = 0;
 let trackNote = 0;
 let currentPage = 1;
@@ -197,7 +194,7 @@ function writeLocalCache() {
   }
   try {
     if (rymData.length) {
-      const payload = rymData.map(d => [d.artist, d.album, d.rating || 0, d.ownership || '', d.year || '', d.genre || ''].join('\x1f')).join('\n');
+      const payload = rymData.map(d => [d.artist, d.album, d.rating || 0, d.ownership || ''].join('\x1f')).join('\n');
       localStorage.setItem('discotheque_rym', payload);
     }
   } catch(e) {
@@ -272,7 +269,6 @@ function loadFromStorage() {
     genreEvolution = data.genreEvolution || [];
     _genreEvolutionComputedAt = data.genreEvolutionComputedAt || null;
     marketValueHistory = data.marketValueHistory || [];
-    salesLog = data.salesLog || [];
     nextId = Math.max(nextId, data.nextId || 0, computeNextId());
     if (repairDuplicateIds()) saveToStorage();
     setSaveIndicator('saved', data.savedAt);
@@ -503,7 +499,6 @@ async function exportIndexedDBBackup() {
     });
     download(`discotheque_indexeddb_image_${new Date().toISOString().slice(0, 10)}.json`, payload, 'application/json');
     toast('✓ Image IndexedDB téléchargée (fichier volumineux — contient tout, y compris lastfm_tracks/musicbee_tracks/tracklists/snapshots)');
-    markBackupDone('idb');
   } catch(e) {
     console.error('Export image IndexedDB échoué', e);
     toast('Erreur export image IndexedDB : ' + (e.message || e), 'error');
@@ -685,7 +680,6 @@ async function loadLocalCollection() {
   setSaveIndicator('saved');
   updateLastSyncLabel();
   setTimeout(() => autoSyncLastfm(), 2000);
-  setTimeout(() => resumeRymDatingIfActive(), 8000);
   return loaded;
 }
 
@@ -963,10 +957,6 @@ async function saveToSupabase(opts) {
       is_compilation: !!a.isCompilation,
       loaned_to:      a.loaned_to || null,
       loaned_since:   a.loaned_since || null,
-      condition:      a.condition ? JSON.stringify(a.condition) : null,
-      location:       a.location || null,
-      tags:           a.tags?.length ? JSON.stringify(a.tags) : null,
-      added_at:       a.added_at || null,
 	  primary_folder: a.primaryFolder || 'album',
       field_provenance: a.field_provenance ? JSON.stringify(a.field_provenance) : null,
       updated_at:     now,
@@ -1058,8 +1048,7 @@ async function saveToSupabase(opts) {
     if (rymData.length) {
       const rymRows = rymData.map(d => ({
         artist: d.artist, album: d.album, rating: d.rating,
-        ownership: d.ownership || null, year: d.year || null, genre: d.genre || null,
-        rym_id: d.rymId || null, rym_type: d.rymType || null, updated_at: now
+        ownership: d.ownership || null, year: d.year || null, genre: d.genre || null, updated_at: now
       }));
       await sbUpsert('rym_data', rymRows, 'artist,album');
     }
@@ -1075,7 +1064,6 @@ async function saveToSupabase(opts) {
       { key: 'listening_heatmap_data', value: JSON.stringify({ data: listeningHeatmap, computedAt: _listeningHeatmapComputedAt }) },
       { key: 'genre_evolution_data', value: JSON.stringify({ data: genreEvolution, computedAt: _genreEvolutionComputedAt }) },
       { key: 'market_value_history_data', value: JSON.stringify(marketValueHistory) },
-      { key: 'sales_log_data', value: JSON.stringify(salesLog) },
     ], { onConflict: 'key' });
 
     // ── Bump atomique du compteur de version (v2026.07.09) ────────────────────
@@ -1162,7 +1150,6 @@ async function loadFromSupabase() {
       if (metaRows) {
         const metaMap = Object.fromEntries(metaRows.map(r => [r.key, r.value]));
         if (metaMap.lastfm_sync_ts) localStorage.setItem(LASTFM_SYNC_KEY, metaMap.lastfm_sync_ts);
-        if (metaMap.lb_tracks_counted_ts) localStorage.setItem('lb_tracks_counted_ts', metaMap.lb_tracks_counted_ts);
         if (metaMap.wishlist_data) { try { const wd = JSON.parse(metaMap.wishlist_data); if (wd.albums?.length) wishlist = wd.albums; if (wd.tracks?.length) trackWishlist = wd.tracks; } catch(e) {} }
         if (metaMap.notes_to_report_data) { try { notesToReport = JSON.parse(metaMap.notes_to_report_data) || []; } catch(e) {} }
         if (metaMap.track_note_overrides_data) { try { trackNoteOverrides = JSON.parse(metaMap.track_note_overrides_data) || {}; } catch(e) {} }
@@ -1171,7 +1158,6 @@ async function loadFromSupabase() {
         if (metaMap.listening_heatmap_data) { try { const lh = JSON.parse(metaMap.listening_heatmap_data); listeningHeatmap = lh.data || []; _listeningHeatmapComputedAt = lh.computedAt || null; } catch(e) {} }
         if (metaMap.genre_evolution_data) { try { const ge = JSON.parse(metaMap.genre_evolution_data); genreEvolution = ge.data || []; _genreEvolutionComputedAt = ge.computedAt || null; } catch(e) {} }
         if (metaMap.market_value_history_data) { try { marketValueHistory = JSON.parse(metaMap.market_value_history_data) || []; } catch(e) {} }
-        if (metaMap.sales_log_data) { try { salesLog = JSON.parse(metaMap.sales_log_data) || []; } catch(e) {} }
         if (metaMap.lastfm_status) { try { _lastfmStatus = JSON.parse(metaMap.lastfm_status) || {}; } catch(e) {} }
         if (metaMap.lastfm_track_status) { try { _lastfmTrackStatus = JSON.parse(metaMap.lastfm_track_status) || {}; } catch(e) {} }
         if (metaMap.lastfm_loved) { try { _lovedTracks = new Set(JSON.parse(metaMap.lastfm_loved)); } catch(e) {} }
@@ -1225,10 +1211,6 @@ async function loadFromSupabase() {
         isCompilation: !!a.is_compilation,
         loaned_to:     a.loaned_to || undefined,
         loaned_since:  a.loaned_since || undefined,
-        condition: (() => { try { return a.condition ? JSON.parse(a.condition) : undefined; } catch(e) { return undefined; } })(),
-        location: a.location || undefined,
-        tags: (() => { try { return a.tags ? JSON.parse(a.tags) : undefined; } catch(e) { return undefined; } })(),
-        added_at: a.added_at || undefined,
 		primaryFolder: a.primary_folder || 'album',
         field_provenance: (() => { try { return a.field_provenance ? JSON.parse(a.field_provenance) : undefined; } catch(e) { return undefined; } })(),
 		
@@ -1324,8 +1306,7 @@ async function loadFromSupabase() {
     }
     rymData = rymAll.map(d => ({
       artist: d.artist, album: d.album, rating: d.rating,
-      ownership: d.ownership || '', year: d.year || '', genre: d.genre || '',
-      rymId: d.rym_id || null, rymType: d.rym_type || ''
+      ownership: d.ownership || '', year: d.year || '', genre: d.genre || ''
     }));
     // Reconstruire l'index immédiatement (version riche avec variantes artiste)
     delete _cache.rymIndex;
@@ -1340,7 +1321,6 @@ async function loadFromSupabase() {
     if (metaRows) {
       const metaMap = Object.fromEntries(metaRows.map(r => [r.key, r.value]));
       if (metaMap.lastfm_sync_ts) localStorage.setItem(LASTFM_SYNC_KEY, metaMap.lastfm_sync_ts);
-      if (metaMap.lb_tracks_counted_ts) localStorage.setItem('lb_tracks_counted_ts', metaMap.lb_tracks_counted_ts);
       if (metaMap.wishlist_data) {
         try {
           const wd = JSON.parse(metaMap.wishlist_data);
@@ -1368,9 +1348,6 @@ async function loadFromSupabase() {
       }
       if (metaMap.market_value_history_data) {
         try { marketValueHistory = JSON.parse(metaMap.market_value_history_data) || []; } catch(e) {}
-      }
-      if (metaMap.sales_log_data) {
-        try { salesLog = JSON.parse(metaMap.sales_log_data) || []; } catch(e) {}
       }
       if (metaMap.lastfm_status) {
         try { _lastfmStatus = JSON.parse(metaMap.lastfm_status) || {}; } catch(e) {}
@@ -1424,9 +1401,7 @@ async function loadLastfmFromSupabase() {
 
     // Charger lastfm_tracks (morceaux) en arrière-plan
     // La table peut ne pas encore exister (404 PGRST205) — on ignore silencieusement
-    _lastfmTrackCountsReady = false;
     (async () => {
-      let trackLoadError = false;
       try {
         let trackAll = [], tp = 0;
         while (true) {
@@ -1435,7 +1410,6 @@ async function loadLastfmFromSupabase() {
             .range(tp * pageSize, (tp + 1) * pageSize - 1);
           // 404 / PGRST205 = table inexistante → arrêter sans erreur
           if (error) {
-            trackLoadError = true;
             if (error.code === 'PGRST205' || error.message?.includes('relation') || error.message?.includes('does not exist')) {
               console.info('lastfm_tracks : table non créée — exécutez le SQL fourni dans Supabase');
             } else {
@@ -1462,10 +1436,7 @@ async function loadLastfmFromSupabase() {
           if (document.getElementById('sec-tracks')?.style.display !== 'none') renderTracks();
           if (document.getElementById('sec-missing-tracks')?.style.display !== 'none') renderMissingTracks();
         }
-      } catch(e) { trackLoadError = true; console.warn('lastfm_tracks (ignoré):', e); }
-      // v2026.12.08-01 : signal pour syncListensFromListenBrainz() — n'incrémente les morceaux
-      // qu'une fois la table entièrement chargée (sinon upsert de compteurs partiels).
-      _lastfmTrackCountsReady = !trackLoadError;
+      } catch(e) { console.warn('lastfm_tracks (ignoré):', e); }
     })();
     invalidateCache();
     // Indexer les albums par clé normalisée une seule fois (O(n) au lieu de O(n²))
@@ -1552,8 +1523,8 @@ function loadRymFromLocalStorage() {
       rymData = compact.map(d => ({ artist: d.a || d.artist, album: d.b || d.album, rating: d.r || d.rating, ownership: d.o || d.ownership || '' }));
     } else {
       rymData = raw.split('\n').filter(Boolean).map(line => {
-        const [artist, album, rating, ownership, year, genre] = line.split('\x1f');
-        return { artist, album, rating: parseFloat(rating) || 0, ownership: ownership || '', year: year || '', genre: genre || '' };
+        const [artist, album, rating, ownership] = line.split('\x1f');
+        return { artist, album, rating: parseFloat(rating) || 0, ownership: ownership || '' };
       });
     }
   } catch(e) {}
@@ -1642,8 +1613,6 @@ function toast(msg, type = 'success') {
   const el = document.getElementById('toast');
   el.textContent = msg;
   el.className = 'toast show ' + type;
-  el.style.pointerEvents = '';
-  if (typeof _undoAction !== 'undefined') _undoAction = null;
   clearTimeout(el._t);
   el._t = setTimeout(() => el.classList.remove('show'), 3000);
 }
@@ -1823,9 +1792,8 @@ function albumAvatar(album) {
 const SECTIONS = ['albums', 'discographie', 'wishlist',
   'all-tracks', 'album-tracks', 'tracks', 'track-wishlist',
   'missing', 'missing-tracks', 'rym', 'ratesession', 'artistview', 'artistlinks', 'marketvalue', 'loans', 'notestoreport', 'insights', 'import',
-  'ok-albums', 'forsale', 'stock', 'tops', 'retro'];
+  'ok-albums', 'forsale', 'stock'];
 function nav(id) {
-  if (document.body.classList.contains('sidebar-open')) toggleSidebar(false);
   SECTIONS.forEach(s => {
     document.getElementById('sec-' + s).classList.toggle('active', s === id);
     document.querySelectorAll('.nav-item').forEach(el => {
@@ -1839,7 +1807,7 @@ function nav(id) {
     tracks: 'Morceaux isolés', 'track-wishlist': 'Wishlist morceaux',
     missing: 'last.fm — Albums', 'missing-tracks': 'last.fm — Morceaux',
     rym: 'RateYourMusic',
-    ratesession: 'Session notation', tops: 'Tops', retro: 'Rétrospective', forsale: 'Ventes', artistview: 'Vue Artiste', artistlinks: 'Artistes similaires', marketvalue: 'Valeur collection', loans: 'Prêts en cours', notestoreport: 'Notes à reporter', insights: 'Insights', import: 'Import / Export'
+    ratesession: 'Session notation', artistview: 'Vue Artiste', artistlinks: 'Artistes similaires', marketvalue: 'Valeur collection', loans: 'Prêts en cours', notestoreport: 'Notes à reporter', insights: 'Insights', import: 'Import / Export'
   };
   const subs = {
     albums: 'Ma collection complète', discographie: 'CDs Discogs vs fichiers MusicBee',
@@ -1849,9 +1817,6 @@ function nav(id) {
     missing: 'Albums écoutés absents de la collection', 'missing-tracks': 'Morceaux écoutés absents',
     rym: 'Croisement collection & ratings',
     ratesession: 'Un album ou morceau non noté à la fois, ordre aléatoire (albums possédés jamais écoutés inclus)',
-    tops: 'Les plus écoutés sur une période (last.fm), croisés avec ta collection',
-    retro: 'Une année d’écoute et de collection sur une page',
-    forsale: 'Albums à vendre et journal des ventes',
     artistview: 'Discographie MusicBrainz complète — possédés et manquants, notes et écoutes rapatriées',
     artistlinks: 'Crédits MusicBrainz croisés avec ta collection',
     marketvalue: 'Estimation via le marketplace Discogs — indicatif, pas une cote officielle',
@@ -1874,10 +1839,7 @@ function nav(id) {
   if (id === 'album-tracks')  renderAlbumTracks();
   if (id === 'track-wishlist') renderTrackWishlist();
   if (id === 'ratesession') initRatingSession();
-  if (id === 'tops') initTopsView();
-  if (id === 'retro') initRetroView();
-  if (id === 'forsale') setForSaleTab(_forSaleTab);
-  if (id === 'import') { renderAssocReview(); renderMissingIds(); updateNavBadges(); renderStorageStatus(); }
+  if (id === 'import') { renderAssocReview(); renderMissingIds(); updateNavBadges(); }
   if (id === 'artistview') renderArtistView();
   if (id === 'artistlinks') renderArtistLinks();
   if (id === 'marketvalue') renderMarketValue();
@@ -1957,8 +1919,7 @@ function _gsRun() {
     .sort((a, b) => _gsScore(a.artist + ' ' + a.title, q) - _gsScore(b.artist + ' ' + b.title, q))
     .slice(0, 6);
 
-  const cmdMatches = gsMatchCommands(raw);
-  const total = cmdMatches.length + albumMatches.length + trackMatches.length + wishAlbumMatches.length + wishTrackMatches.length;
+  const total = albumMatches.length + trackMatches.length + wishAlbumMatches.length + wishTrackMatches.length;
   if (!total) {
     results.innerHTML = '<div class="empty" style="padding:24px 0"><div class="empty-icon">🕳️</div>Aucun résultat pour « ' + esc(raw) + ' ».</div>';
     return;
@@ -1989,9 +1950,6 @@ function _gsRun() {
     </div>`;
 
   results.innerHTML =
-    section('Actions', '⚡', cmdMatches.map(m =>
-      gsRow(`${m.c.icon} ${esc(m.c.label)}`, '', '↵', `runGsCommand(${m.i})`)
-    )) +
     section('Albums', '💽', albumMatches.map(a =>
       gsRow(esc(a.album), esc(a.artist) + (a.year ? ' · ' + a.year : ''), folderBadge(a), `jumpToGlobalSearchAlbum('${a.id}')`)
     )) +
@@ -2004,8 +1962,6 @@ function _gsRun() {
     section('Wishlist — morceaux', '🎯', wishTrackMatches.map(w =>
       gsRow(esc(w.title), esc(w.artist), ({high:'🔴',mid:'🟡',low:'🟢'})[w.prio] || '', `jumpToGlobalSearchWishTrack(${w.id})`)
     ));
-  _gsActiveIdx = 0;
-  gsHighlight(0);
 }
 
 function jumpToGlobalSearchAlbum(id) {
@@ -2174,7 +2130,7 @@ const FILTER_PRESET_VIEWS = {
     renderFn: () => renderAlbums(),
     fields: ['filter-artist', 'filter-album', 'filter-support', 'filter-folder', 'filter-genre', 'filter-wishlist',
       'filter-note-op', 'filter-note-val', 'filter-dc-note-op', 'filter-dc-note-val',
-      'filter-rym-note-op', 'filter-rym-note-val', 'filter-year', 'filter-min-plays', 'filter-location', 'filter-tag', 'sort-col'],
+      'filter-rym-note-op', 'filter-rym-note-val', 'filter-year', 'filter-min-plays', 'sort-col'],
     noteOpPairs: [['filter-note-op', 'filter-note-val'], ['filter-dc-note-op', 'filter-dc-note-val'], ['filter-rym-note-op', 'filter-rym-note-val']]
   },
   discographie: {
@@ -2197,7 +2153,7 @@ const FILTER_PRESET_VIEWS = {
     selectId: 'filter-preset-select-wish',
     resetPage: false,
     renderFn: () => renderWishlist(),
-    fields: ['filter-wish-artist', 'filter-wish-album', 'filter-wish-source', 'filter-wish-year', 'filter-wish-prio', 'filter-wish-deal'],
+    fields: ['filter-wish-artist', 'filter-wish-album', 'filter-wish-source', 'filter-wish-year', 'filter-wish-prio'],
     noteOpPairs: []
   },
   rym: {
@@ -2349,8 +2305,6 @@ function filteredAlbums() {
   const minPlays = parseInt(document.getElementById('filter-min-plays')?.value || '0') || 0;
   const yearF = (document.getElementById('filter-year')?.value || '').trim();
   const wf = document.getElementById('filter-wishlist')?.value || '';
-  const locF = document.getElementById('filter-location')?.value || '';
-  const tagF = document.getElementById('filter-tag')?.value || '';
   // Correspondance EXACTE (même logique que pruneWishlistOwned/wishlistOwnedSet) — construite
   // une seule fois ici plutôt que dans le .filter() ci-dessous pour éviter de reconstruire le
   // Set à chaque album passé en revue.
@@ -2394,13 +2348,6 @@ function filteredAlbums() {
     // ── Filtre écoutes min ───────────────────────────────────────────────
     if ((a.plays || 0) < minPlays) return false;
 
-    // ── Filtre emplacement physique (v2026.10.24-04) ─────────────────────
-    if (locF === '__none' && a.location) return false;
-    if (locF && locF !== '__none' && (a.location || '') !== locF) return false;
-    // ── Filtre étiquette (v2026.10.24-05) ────────────────────────────────
-    if (tagF === '__none' && a.tags?.length) return false;
-    if (tagF && tagF !== '__none' && !(a.tags || []).includes(tagF)) return false;
-
     // ── Filtre wishlist ───────────────────────────────────────────────────
     // Utile notamment pour repérer les albums encore listés en wishlist alors qu'ils sont
     // déjà en collection numérique/Stock — cf. wishlistOwnedSet() : seul Discogs auto-retire
@@ -2424,17 +2371,6 @@ function sortedAlbums(list) {
   }
   if (col === 'dc') {
     return [...list].sort((a, b) => dir * ((b.discogsRating||0) - (a.discogsRating||0)));
-  }
-  if (col === 'stockage') {
-    // Ancienneté en stock : albums en Stock d'abord, du plus ancien au plus récent (▲ inverse) ;
-    // dates inconnues en fin de liste.
-    const k = a => isInStock(a) && a.added_at ? a.added_at : null;
-    return [...list].sort((a, b) => {
-      const ka = k(a), kb = k(b);
-      if (!ka && !kb) return (a.artist || '').localeCompare(b.artist || '', 'fr');
-      if (!ka) return 1; if (!kb) return -1;
-      return dir * ka.localeCompare(kb);
-    });
   }
   return [...list].sort((a, b) => {
     if (col === 'year') return dir * ((b.year||0) - (a.year||0));
@@ -2576,8 +2512,6 @@ function renderAlbums() {
   updateStats();
   updateGenreFilter();
   updateArtistFilter();
-  updateLocationFilterAndList();
-  updateTagFilter();
 
   const list = sortedAlbums(filteredAlbums());
   const total = list.length;
@@ -2598,7 +2532,6 @@ function renderAlbums() {
     tbody.innerHTML = '<tr><td colspan="9"><div class="empty"><div class="empty-icon">📀</div>Aucun album trouvé</div></td></tr>';
     document.getElementById('page-info').textContent = '';
     renderBulkActionsBar();
-    renderMosaic('collection', []);
     return;
   }
 
@@ -2618,11 +2551,10 @@ function renderAlbums() {
       a.flac    ? '<span class="badge badge-flac">FLAC</span>' : '',
       a.mp3     ? '<span class="badge badge-mp3">MP3</span>' : '',
       a.digital ? '<span class="badge badge-digital">Digital</span>' : '',
-      isStock   ? `<span class="badge badge-stock" title="${a.added_at ? 'Dans la bibliothèque depuis le ' + new Date(a.added_at + 'T12:00:00').toLocaleDateString('fr-FR') : 'Date d’ajout inconnue (réimporter le XML MusicBee)'}">${stockAgeBadge(a)}</span>` : '',
+      isStock   ? '<span class="badge badge-stock">📦 Stock</span>' : '',
       isOk      ? '<span class="badge badge-stock" style="background:rgba(100,220,100,0.08);color:#6ddc6d;border-color:rgba(100,220,100,0.25)">✅ Ok</span>' : '',
       isForSale ? '<span class="badge badge-stock" style="background:rgba(255,192,0,0.08);color:var(--amber);border-color:rgba(255,192,0,0.25)">💸 Vendre</span>' : '',
       isWishlisted ? '<span class="badge badge-stock" title="Dans la wishlist albums" style="background:rgba(255,105,180,0.08);color:#ff8ecb;border-color:rgba(255,105,180,0.25)">🎯 Wishlist</span>' : '',
-      tagChips(a, true),
     ].filter(Boolean).join('');
 
     const noteCell = `<span onclick="event.stopPropagation();promptStockRating('${sid(a.id)}')" title="Modifier la note MusicBee" style="cursor:pointer;display:inline-flex;align-items:center">
@@ -2649,7 +2581,7 @@ function renderAlbums() {
     if (ff === 'ok' && isOk) {
       actionBtn = `<button class="btn btn-sm" onclick="markOkDone('${sid(a.id)}');event.stopPropagation()" title="Retirer de Ok">✕ Ok</button>`;
     } else if (ff === 'forsale' && isForSale) {
-      actionBtn = `<button class="btn btn-sm" onclick="openSaleModal('${sid(a.id)}');event.stopPropagation()" title="Enregistrer la vente">💰</button><button class="btn btn-sm" onclick="unmarkForSale('${sid(a.id)}');event.stopPropagation()" title="Retirer de la vente">✕</button>`;
+      actionBtn = `<button class="btn btn-sm" onclick="unmarkForSale('${sid(a.id)}');event.stopPropagation()" title="Vendu">✓</button>`;
     }
 
     // Wishlist — uniquement pour les albums en stock ou dans Ok/
@@ -2671,7 +2603,7 @@ function renderAlbums() {
           <div class="artist-avatar">${albumAvatar(a)}</div>
           <div class="artist-info">
             <div class="name">${esc(a.album)}${mbTypeBadge(a)}</div>
-            <div class="sub">${artistLink(a.artist)}${a.location ? ` <span style="font-size:10px;color:var(--text3);margin-left:4px" title="Emplacement">📍 ${esc(a.location)}</span>` : ''}${!isStock && a.discogsId ? ` <a href="https://www.discogs.com/release/${a.discogsId}" target="_blank" onclick="event.stopPropagation()" style="font-family:var(--mono);font-size:10px;color:var(--text3);text-decoration:none;margin-left:4px" title="Voir sur Discogs">#${a.discogsId}</a>` : ''}</div>
+            <div class="sub">${artistLink(a.artist)}${!isStock && a.discogsId ? ` <a href="https://www.discogs.com/release/${a.discogsId}" target="_blank" onclick="event.stopPropagation()" style="font-family:var(--mono);font-size:10px;color:var(--text3);text-decoration:none;margin-left:4px" title="Voir sur Discogs">#${a.discogsId}</a>` : ''}</div>
           </div>
         </div>
       </td>
@@ -2689,12 +2621,11 @@ function renderAlbums() {
           <span class="plays-num">${a.plays||0}</span>
         </div>
       </td>
-      <td onclick="event.stopPropagation()" style="display:flex;gap:4px">${wishBtn}${ytBtn}${searchMenuBtn(a.artist, a.album)}${mergeBtn}${actionBtn}</td>
+      <td onclick="event.stopPropagation()" style="display:flex;gap:4px">${wishBtn}${ytBtn}${mergeBtn}${actionBtn}</td>
     </tr>`;
   }).join('');
 
   document.getElementById('page-info').textContent = `Page ${currentPage} / ${pages} — ${total} albums`;
-  renderMosaic('collection', slice);
   renderBulkActionsBar();
   const selAllCb = document.getElementById('select-all-albums');
   if (selAllCb) selAllCb.checked = slice.length > 0 && slice.every(a => selectedAlbumIds.has(a.id));
@@ -2789,9 +2720,7 @@ function rateAlbum(id, note) {
   const realId = unsid(id);
   const a = albums.find(x => x.id === realId || x.id === String(realId));
   if (a) {
-    const snap = noteUndoSnapshot(a);
     a.note = a.note === note ? 0 : note;
-    toastUndo(`${a.album} : note ${a.note ? a.note + '★' : 'retirée'}`, () => { restoreNoteSnapshot(snap); renderAlbums(); updateNavBadges(); });
     // v2026.07.09 : la notation classique (clic étoiles Collection) alimente désormais
     // "Notes à reporter" au même titre que la Session notation — jusqu'ici scopée à cette
     // dernière (cf. todo section 10, "actuellement scopé à la Session notation uniquement").
@@ -2836,7 +2765,6 @@ function promptStockRating(id) {
   if (!a) return;
   const raw = prompt('Note MusicBee (0 à 5, demi-étoiles possibles) :', a.note || '');
   if (raw === null) return;
-  const snap = noteUndoSnapshot(a);
   const trimmed = raw.trim().replace(',', '.');
   if (trimmed === '') { a.note = 0; }
   else {
@@ -2848,7 +2776,6 @@ function promptStockRating(id) {
   renderAlbums();
   if (typeof renderStock === 'function') renderStock();
   saveToStorage();
-  if (a.note !== snap.prev) toastUndo(`${a.album} : note ${a.note ? a.note + '★' : 'retirée'}`, () => { restoreNoteSnapshot(snap); renderAlbums(); if (typeof renderStock === 'function') renderStock(); updateNavBadges(); });
 }
 
 // deleteAlbum supprimée (v2026.07.10-03) — plus aucun bouton n'y mène ; les
@@ -3315,7 +3242,6 @@ function renderMissing() {
           <button class="btn btn-sm ${st==='to_listen'?'btn-accent':''}" data-idx="${idx}" data-action="to_listen" title="À écouter">👂</button>
           <button class="btn btn-sm ${st==='wishlist'?'btn-accent':''}" data-idx="${idx}" data-action="wishlist" title="Wishlist">🎯</button>
           <button class="btn btn-sm" data-idx="${idx}" data-action="youtube" title="Chercher sur YouTube Music">▶️</button>
-          ${searchMenuBtn(m.artist, m.album)}
         </div>`;
       frag.appendChild(div);
     }
@@ -3679,7 +3605,6 @@ function renderMissingTracks() {
       <button class="btn btn-sm ${isWishlist?'btn-accent':''}" onclick="setMissingTrackStatus(${i},'wishlist')" title="${isWishlist?'Retirer de la wishlist':'Wishlist'}">🎯</button>
       <button class="btn btn-sm btn-accent" onclick="addTrackFromMissingIdx(${i})" title="Ajouter aux morceaux isolés">＋</button>
       <button class="btn btn-sm" onclick="openYouTubeMusicSearch(unsid('${sid(d.artist)}'), unsid('${sid(d.track)}'))" title="Chercher sur YouTube Music">▶️</button>
-      ${searchMenuBtn(d.artist, d.track, 'track')}
     </td>
   </tr>`;
   }).join('') + (list.length > 200 ? `<tr><td colspan="6" style="text-align:center;color:var(--text3);font-size:12px;padding:12px">… et ${(list.length-200).toLocaleString('fr-FR')} autres — affinez les filtres</td></tr>` : '');
@@ -4013,7 +3938,6 @@ function editAlbum(id) {
   const realId = unsid(id);
   const a = albums.find(x => x.id === realId || x.id === String(realId));
   if (!a) return;
-  _albumNav = albumNavFromActiveView(); // v2026.10.24-05 — navigation ‹ › dans la liste affichée
   document.getElementById('edit-id').value = realId;
   document.getElementById('modal-album-title').textContent = 'Modifier l\'album';
   document.getElementById('f-artist').value = a.artist;
@@ -4024,8 +3948,6 @@ function editAlbum(id) {
   document.getElementById('f-notes').value = a.notes || '';
   document.getElementById('f-loaned-to').value = a.loaned_to || '';
   document.getElementById('f-loaned-since').value = a.loaned_since || '';
-  if (document.getElementById('f-location')) { updateLocationFilterAndList(); document.getElementById('f-location').value = a.location || ''; }
-  if (document.getElementById('f-tags')) { document.getElementById('f-tags').value = (a.tags || []).join(', '); renderTagSuggestions(); }
   document.getElementById('f-cd').checked = !!a.cd;
   document.getElementById('f-flac').checked = !!a.flac;
   document.getElementById('f-mp3').checked = !!a.mp3;
@@ -4038,7 +3960,6 @@ function editAlbum(id) {
   else if (coverWrap) coverWrap.style.display = 'none';
   updateDiscogsLink();
   setModalNote(a.note || 0);
-  { const sl = document.getElementById('modal-search-links'); if (sl) sl.innerHTML = searchLinksHtml(a.artist, a.album, 'album'); }
   renderAlbumTracklistPanel(realId);
   renderMatchConfidencePanel(realId);
   renderProvenancePanel(realId);
@@ -4048,8 +3969,6 @@ function editAlbum(id) {
   if (missingDiscogEl) missingDiscogEl.innerHTML = '';
   _missingDiscogList = [];
   document.getElementById('modal-album').classList.add('open');
-  renderAlbumNavBar(realId);
-  _albumFormSnap = albumFormSnapshot();
 }
 
 // ===================== AUTO COVERS =====================
@@ -4567,8 +4486,6 @@ function saveAlbum() {
     notes: document.getElementById('f-notes').value.trim(),
     loaned_to: document.getElementById('f-loaned-to').value.trim() || undefined,
     loaned_since: document.getElementById('f-loaned-since').value || undefined,
-    location: (document.getElementById('f-location')?.value || '').trim() || undefined,
-    tags: (() => { const t = parseTagsInput(document.getElementById('f-tags')?.value || ''); return t.length ? t : undefined; })(),
     discogsId: document.getElementById('f-discogs-id').value.trim() || undefined,
     cover_url: document.getElementById('f-cover-url')?.value.trim() || undefined,
   };
@@ -4837,7 +4754,6 @@ async function importMusicBeeXML(input) {
       const location    = str(d, 'Location');
       const { flac, mp3 } = detectFormat(kind, location);
       const folder      = detectFolder(location);
-      const dateAdded   = dateStr(d, 'Date Added'); // v2026.10.24-04 — ancienneté (Stock qui vieillit, rétrospective)
 		
 		
 	
@@ -4926,11 +4842,8 @@ async function importMusicBeeXML(input) {
         const stockGenre = genre || '';
         if (!stockArtist && !stockAlbum) return;
         const key = normalizeKey(stockArtist, stockAlbum);
-        const prevStock = stockAlbums.find(s => normalizeKey(s.artist, s.album) === key);
-        if (!prevStock) {
-          stockAlbums.push({ artist: stockArtist, album: stockAlbum, year: stockYear, genre: stockGenre, format: flac ? 'flac' : mp3 ? 'mp3' : 'autre', dateAdded: dateAdded || '' });
-        } else if (dateAdded && (!prevStock.dateAdded || dateAdded < prevStock.dateAdded)) {
-          prevStock.dateAdded = dateAdded;
+        if (!stockAlbums.find(s => normalizeKey(s.artist, s.album) === key)) {
+          stockAlbums.push({ artist: stockArtist, album: stockAlbum, year: stockYear, genre: stockGenre, format: flac ? 'flac' : mp3 ? 'mp3' : 'autre' });
         }
         // Les pistes stock sont collectées par importMusicBeeTracklists (tous dossiers)
       } else if (folder === 'isolated') {
@@ -5015,7 +4928,6 @@ async function importMusicBeeXML(input) {
         // Enrichir si données manquantes
         if (mbidAlbum  && !grouped[key].mbReleaseId)  grouped[key].mbReleaseId  = mbidAlbum;
         if (releaseDate && !grouped[key].releaseDate) grouped[key].releaseDate  = releaseDate;
-        if (dateAdded && (!grouped[key].dateAdded || dateAdded < grouped[key].dateAdded)) grouped[key].dateAdded = dateAdded;
         if (flac) grouped[key].flac = true;
         else if (mp3) grouped[key].mp3 = true;
         else grouped[key].digital = true;
@@ -5198,7 +5110,6 @@ async function importMusicBeeXML(input) {
 
       if (existing) {
         touchedAlbumIds.add(existing.id);
-        if (g.dateAdded) existing.added_at = g.dateAdded;
         // Mettre à jour toujours depuis XML
         if (g.year)  { existing.year  = g.year;  setProvenance(existing, 'year',  'musicbee'); }
         // Genre : respecte désormais le verrou manuel (v2026.07.12-14, demandé par Antoine) —
@@ -5272,7 +5183,6 @@ async function importMusicBeeXML(input) {
 		  primaryFolder: g.primaryFolder || 'album',
           isCompilation: g.isCompilation || false,
           mb_release_id: g.mbReleaseId || undefined,
-          added_at:      g.dateAdded || undefined,
           // compat
           cd: false, flac: fmt==='flac', mp3: fmt==='mp3', digital: fmt==='digital',
           okFolder: newFolders.includes('ok'), forSale: newFolders.includes('forsale'),
@@ -5366,7 +5276,6 @@ async function importMusicBeeXML(input) {
       if (ex) {
         if (!ex.folders) ex.folders = [];
         if (!ex.folders.includes('stock')) ex.folders.push('stock');
-        if (s.dateAdded && (!ex.added_at || s.dateAdded < ex.added_at)) ex.added_at = s.dateAdded;
         if (meta.note && !ex.note) ex.note = meta.note;
         if (meta.notes && !ex.notes) ex.notes = meta.notes;
       } else {
@@ -5377,7 +5286,6 @@ async function importMusicBeeXML(input) {
         if (dupCheck) {
           if (!dupCheck.folders) dupCheck.folders = [];
           if (!dupCheck.folders.includes('stock')) dupCheck.folders.push('stock');
-          if (s.dateAdded && (!dupCheck.added_at || s.dateAdded < dupCheck.added_at)) dupCheck.added_at = s.dateAdded;
           if (meta.note && !dupCheck.note) dupCheck.note = meta.note;
           if (meta.notes && !dupCheck.notes) dupCheck.notes = meta.notes;
           return;
@@ -5392,7 +5300,6 @@ async function importMusicBeeXML(input) {
           plays:   0, isCompilation: false,
           cd: false, flac: s.format==='flac', mp3: s.format==='mp3', digital: false,
           okFolder: false, forSale: false, primaryFolder: 'stock',
-          added_at: s.dateAdded || undefined,
         });
       }
     });
@@ -5819,17 +5726,28 @@ const LASTFM_PAGE_SIZE = 200;
 const LASTFM_BASE = 'https://ws.audioscrobbler.com/2.0/';
 const LASTFM_SYNC_KEY = 'lastfm_last_sync';
 
-// Sync automatique au démarrage — silencieuse, incrémentale uniquement.
-// v2026.12.08-01 : last.fm exige désormais un abonnement Pro pour lire l'historique → les
-// nouvelles écoutes viennent de ListenBrainz (voir syncListensFromListenBrainz()).
-// fetchLastfmIncrementalSilent() ci-dessous est conservée pour référence mais n'est plus appelée.
+// Sync automatique last.fm au démarrage — silencieuse, incrémentale uniquement
 async function autoSyncLastfm() {
+  if (!_lastfmApiKey || !_lastfmUser) return;
   if (_lastfmSyncRunning) return;
-  if (!localStorage.getItem(LASTFM_SYNC_KEY)) return; // pas de base last.fm connue — ne pas lancer
+  const lastSyncRaw = localStorage.getItem(LASTFM_SYNC_KEY);
+  if (!lastSyncRaw) return; // pas de sync complète préalable — ne pas lancer
+  const lastSyncTs = parseInt(lastSyncRaw);
+
   try {
-    await syncListensFromListenBrainz({ silent: true });
+    const infoUrl = `${LASTFM_BASE}?method=user.getinfo&user=${encodeURIComponent(_lastfmUser)}&api_key=${_lastfmApiKey}&format=json`;
+    const infoRes = await fetch(infoUrl);
+    const infoData = await infoRes.json();
+    if (infoData.error) return;
+
+    // Reconstruire les counts depuis lastfmData chargé
+    _lastfmCounts = {};
+    lastfmData.forEach(d => { _lastfmCounts[normalizeKey(d.artist, d.album)] = { artist: d.artist, album: d.album, plays: d.plays }; });
+
+    // Lancer la sync incrémentale silencieuse
+    await fetchLastfmIncrementalSilent(lastSyncTs);
   } catch(e) {
-    console.log('Auto-sync ListenBrainz ignorée :', e.message);
+    console.log('Auto-sync last.fm ignorée :', e.message);
   }
 }
 
@@ -6293,55 +6211,49 @@ async function loadLovedTracks() {
   } catch(e) {}
 }
 
-// v2026.12.08-01 : loved tracks lus depuis ListenBrainz (feedback score=1) — user.getLovedTracks
-// de last.fm exige désormais un abonnement Pro. FUSION avec les loved déjà importés depuis
-// last.fm (jamais de remise à zéro) : un morceau "loved" sur last.fm le reste dans l'app.
 async function syncLovedTracks() {
   const btn    = document.getElementById('btn-loved-sync');
   const status = document.getElementById('status-lastfm');
   const infoEl = document.getElementById('lastfm-loved-info');
   const label  = document.getElementById('lastfm-loved-label');
-  const user   = getListenBrainzUser();
-  if (!user) { toast('Nom d\'utilisateur ListenBrainz requis', 'error'); return; }
+  const apiKey = document.getElementById('lastfm-apikey').value.trim();
+  const user   = document.getElementById('lastfm-user').value.trim();
+  if (!apiKey || !user) { toast('Clé API et nom d\'utilisateur requis', 'error'); return; }
 
   btn.disabled = true;
-  status.textContent = 'Récupération des loved ListenBrainz…';
+  status.textContent = 'Récupération des loved tracks…';
   status.className = 'status';
 
   try {
-    const before = _lovedTracks.size;
-    let offset = 0, total = null, fetched = 0, added = 0, noMeta = 0;
+    let page = 1, total = 0, fetched = 0;
+    _lovedTracks = new Set();
+
     while (true) {
-      await new Promise(r => setTimeout(r, 300));
-      const url = `${LB_BASE}/feedback/user/${encodeURIComponent(user)}/get-feedback?score=1&count=100&offset=${offset}&metadata=true`;
+      await new Promise(r => setTimeout(r, 220));
+      const url = `${LASTFM_BASE}?method=user.getlovedtracks&user=${encodeURIComponent(user)}&api_key=${apiKey}&format=json&limit=200&page=${page}`;
       const res = await fetch(url);
-      if (res.status === 429) {
-        const resetIn = parseInt(res.headers.get('X-RateLimit-Reset-In') || '10', 10) || 10;
-        await new Promise(r => setTimeout(r, (resetIn + 1) * 1000));
-        continue;
-      }
-      if (res.status === 404) throw new Error(`utilisateur ListenBrainz « ${user} » introuvable`);
-      if (!res.ok) throw new Error(`ListenBrainz HTTP ${res.status}`);
       const data = await res.json();
-      const items = data.feedback || [];
-      if (total === null) total = parseInt(data.total_count || 0, 10) || 0;
+      if (data.error) throw new Error(data.message || `Erreur last.fm ${data.error}`);
 
-      items.forEach(f => {
-        const m = f.track_metadata || {};
-        const artist = String(m.artist_name || '').trim();
-        const track  = String(m.track_name  || '').trim();
-        if (!artist || !track) { noMeta++; return; }
-        const k = normalizeKey(artist, track);
-        if (!_lovedTracks.has(k)) { _lovedTracks.add(k); added++; }
-        // Aussi variante artiste nettoyé
-        const clean = cleanDiscogsArtist(artist);
-        if (clean !== artist) _lovedTracks.add(normalizeKey(clean, track));
+      const loved = data.lovedtracks?.track || [];
+      const totalPages = parseInt(data.lovedtracks?.['@attr']?.totalPages || 1);
+      total = parseInt(data.lovedtracks?.['@attr']?.total || 0);
+
+      loved.forEach(t => {
+        const artist = String(t.artist?.name || t.artist?.['#text'] || '').trim();
+        const track  = String(t.name || '').trim();
+        if (artist && track) {
+          _lovedTracks.add(normalizeKey(artist, track));
+          // Aussi variante artiste nettoyé
+          const clean = cleanDiscogsArtist(artist);
+          if (clean !== artist) _lovedTracks.add(normalizeKey(clean, track));
+        }
+        fetched++;
       });
-      fetched += items.length;
-      offset  += items.length;
 
-      status.textContent = `Loved ListenBrainz : ${fetched}${total ? ' / ' + total : ''} récupérés…`;
-      if (!items.length || (total && offset >= total)) break;
+      status.textContent = `Loved tracks : page ${page}/${totalPages} — ${fetched} chargés…`;
+      if (page >= totalPages || !loved.length) break;
+      page++;
     }
 
     // Persister
@@ -6354,234 +6266,20 @@ async function syncLovedTracks() {
       );
     }
 
-    const noMetaNote = noMeta ? ` · ${noMeta} sans titre/artiste exploitable, ignoré(s)` : '';
-    status.textContent = `✓ ${fetched} loved ListenBrainz — +${added} nouveau(x), ${before} déjà connus conservés${noMetaNote}`;
+    status.textContent = `✓ ${fetched} loved tracks synchronisés`;
     status.className = 'status ok';
-    const countEl = document.getElementById('lastfm-loved-count');
-    if (countEl) countEl.textContent = `❤️ ${_lovedTracks.size} morceaux`;
     if (infoEl) {
       infoEl.style.display = 'block';
-      label.textContent = `❤️ ${_lovedTracks.size} loved au total — dernière sync ListenBrainz : ${new Date().toLocaleTimeString('fr-FR', {hour:'2-digit',minute:'2-digit'})}`;
+      label.textContent = `❤️ ${fetched} loved tracks — dernière sync : ${new Date().toLocaleTimeString('fr-FR', {hour:'2-digit',minute:'2-digit'})}`;
     }
     invalidateCache();
     if (document.getElementById('sec-tracks')?.classList.contains('active')) renderTracks();
-    toast(`❤️ +${added} loved depuis ListenBrainz`);
+    toast(`❤️ ${fetched} loved tracks synchronisés`);
   } catch(e) {
-    status.textContent = 'Erreur ListenBrainz : ' + e.message;
+    status.textContent = 'Erreur : ' + e.message;
     status.className = 'status err';
   } finally {
     btn.disabled = false;
-  }
-}
-
-// ===================== ÉCOUTES VIA LISTENBRAINZ (v2026.12.08-01) =====================
-// Depuis le 01/12/2026, last.fm réserve toutes ses méthodes de lecture (user.getInfo,
-// user.getRecentTracks, user.getLovedTracks…) aux clés API dont le propriétaire a un abonnement
-// Pro — toute sync renvoyait « Pro Required » (erreur 33). Décision d'Antoine : passer les
-// compteurs d'écoutes sur ListenBrainz (gratuit, API publique sans clé) EN GARDANT les données
-// last.fm déjà importées.
-//
-// Principe anti-double-comptage : lastfm_data / lastfm_tracks restent la base. Seules les écoutes
-// ListenBrainz STRICTEMENT postérieures au dernier scrobble déjà compté (LASTFM_SYNC_KEY pour les
-// albums, LB_TRACKS_COUNTED_KEY pour les morceaux) sont ajoutées. Ces timestamps avancent ensuite
-// avec ListenBrainz exactement comme ils avançaient avec last.fm. Une écoute présente à la fois
-// dans l'historique last.fm et dans ListenBrainz (même scrobbler, ou import last.fm → LB) n'est
-// donc jamais comptée deux fois, puisqu'elle est forcément antérieure à ce timestamp.
-//
-// Pas de « resync complète » possible : elle repartait de zéro sur tout l'historique last.fm,
-// désormais inaccessible sans Pro. Le comptage est uniquement incrémental.
-var _lastfmTrackCountsReady; // posé par loadLastfmFromSupabase() une fois lastfm_tracks chargée
-const LB_TRACKS_COUNTED_KEY = 'lb_tracks_counted_ts';
-const LB_USER_KEY = 'lb_user';
-
-function getListenBrainzUser() {
-  const el = document.getElementById('lb-user');
-  let v = (el && el.value || '').trim();
-  if (!v) v = (localStorage.getItem(LB_USER_KEY) || '').trim();
-  if (!v) v = (document.getElementById('lastfm-user')?.value || _lastfmUser || '').trim();
-  if (v) { try { localStorage.setItem(LB_USER_KEY, v); } catch(e) {} }
-  return v;
-}
-
-async function waitForTrackCountsReady(maxMs) {
-  const t0 = Date.now();
-  while (!_lastfmTrackCountsReady && Date.now() - t0 < maxMs) {
-    await new Promise(r => setTimeout(r, 500));
-  }
-  return _lastfmTrackCountsReady;
-}
-
-// Récupère toutes les écoutes ListenBrainz postérieures à fromTs (exclu). Pagination à rebours
-// depuis maintenant via max_ts — l'API renvoie toujours les écoutes par timestamp décroissant et
-// n'accepte pas min_ts + max_ts ensemble ; on s'arrête dès qu'une page atteint fromTs.
-async function lbFetchListensSince(user, fromTs, onPage) {
-  const wait = ms => new Promise(r => setTimeout(r, ms));
-  const out = [];
-  let maxTs = null, pages = 0, errorStreak = 0;
-  while (true) {
-    let url = `${LB_BASE}/user/${encodeURIComponent(user)}/listens?count=1000`;
-    if (maxTs) url += `&max_ts=${maxTs}`;
-    if (pages > 0) await wait(300);
-    let res;
-    try { res = await fetch(url); }
-    catch(e) {
-      if (++errorStreak > 5) throw new Error('ListenBrainz injoignable (réseau)');
-      await wait(3000); continue;
-    }
-    if (res.status === 429) {
-      const resetIn = parseInt(res.headers.get('X-RateLimit-Reset-In') || '10', 10) || 10;
-      await wait((resetIn + 1) * 1000); continue;
-    }
-    if (res.status === 404) throw new Error(`utilisateur ListenBrainz « ${user} » introuvable`);
-    if (!res.ok) {
-      if (++errorStreak > 5) throw new Error(`ListenBrainz HTTP ${res.status}`);
-      await wait(3000); continue;
-    }
-    errorStreak = 0;
-    const data = await res.json();
-    const listens = data.payload?.listens || [];
-    pages++;
-    if (!listens.length) break;
-    let reachedOld = false, oldest = Infinity;
-    for (const l of listens) {
-      const ts = parseInt(l.listened_at, 10) || 0;
-      if (ts < oldest) oldest = ts;
-      if (ts <= fromTs) { reachedOld = true; continue; }
-      const meta = l.track_metadata || {};
-      out.push({
-        ts,
-        artist: String(meta.artist_name  || '').trim(),
-        album:  String(meta.release_name || '').trim(),
-        track:  String(meta.track_name   || '').trim()
-      });
-    }
-    if (onPage) onPage(out.length, pages);
-    if (reachedOld || !isFinite(oldest) || oldest <= 0) break;
-    if (maxTs !== null && oldest >= maxTs) break; // garde-fou anti-boucle
-    maxTs = oldest;
-  }
-  return out;
-}
-
-async function syncListensFromListenBrainz(opts = {}) {
-  const silent = !!opts.silent;
-  const status = document.getElementById('status-lastfm');
-  const progress = document.getElementById('lastfm-progress');
-  const bar = document.getElementById('lastfm-bar');
-  const progressLabel = document.getElementById('lastfm-progress-label');
-  const say = (txt, cls) => { if (!silent && status) { status.textContent = txt; status.className = 'status' + (cls ? ' ' + cls : ''); } };
-
-  if (_lastfmSyncRunning || _lbSyncRunning) { say('Synchronisation déjà en cours…'); return; }
-  const user = getListenBrainzUser();
-  if (!user) { say('Nom d\'utilisateur ListenBrainz requis.', 'err'); return; }
-
-  const albumFromRaw = localStorage.getItem(LASTFM_SYNC_KEY);
-  if (!albumFromRaw) {
-    say('Aucune sync last.fm antérieure connue : impossible de savoir à partir de quand compter sans risquer de doubler l\'historique.', 'err');
-    return;
-  }
-  const albumFromTs = parseInt(albumFromRaw, 10) || 0;
-  // 1er passage : les morceaux partent du même point que les albums. Le timestamp est figé tout
-  // de suite pour que la base morceaux ne glisse pas si lastfm_tracks n'est pas encore chargée.
-  if (!localStorage.getItem(LB_TRACKS_COUNTED_KEY)) {
-    try { localStorage.setItem(LB_TRACKS_COUNTED_KEY, String(albumFromTs)); } catch(e) {}
-  }
-  const trackFromTs = parseInt(localStorage.getItem(LB_TRACKS_COUNTED_KEY), 10) || albumFromTs;
-  const fromTs = Math.min(albumFromTs, trackFromTs);
-
-  _lastfmSyncRunning = true;
-  try {
-    say(`ListenBrainz : écoutes depuis le ${new Date(fromTs * 1000).toLocaleString('fr-FR')}…`);
-    if (!silent && progress) { progress.style.display = 'block'; bar.style.width = '0%'; progressLabel.textContent = ''; }
-
-    // Les compteurs morceaux sont chargés en arrière-plan au démarrage : incrémenter avant la fin
-    // de ce chargement ferait écraser nos ajouts (ou l'inverse). Sinon on ne compte que les albums.
-    const tracksReady = await waitForTrackCountsReady(silent ? 60000 : 15000);
-
-    const listens = await lbFetchListensSince(user, fromTs, (n, p) => {
-      if (!silent && progressLabel) progressLabel.textContent = `${p} page(s) — ${n.toLocaleString('fr-FR')} nouvelle(s) écoute(s)`;
-    });
-
-    // Base = données persistées (jamais de reset à vide)
-    _lastfmCounts = {};
-    lastfmData.forEach(d => { _lastfmCounts[normalizeKey(d.artist, d.album)] = { artist: d.artist, album: d.album, plays: d.plays || 0 }; });
-
-    const changedAlb = new Set(), changedTrk = new Set();
-    let nAlb = 0, nTrk = 0, latestAlb = albumFromTs, latestTrk = trackFromTs;
-    for (const l of listens) {
-      if (!l.artist) continue;
-      if (l.ts > albumFromTs) {
-        if (l.ts > latestAlb) latestAlb = l.ts;
-        if (l.album) {
-          const k = normalizeKey(l.artist, l.album);
-          if (!_lastfmCounts[k]) _lastfmCounts[k] = { artist: l.artist, album: l.album, plays: 0 };
-          _lastfmCounts[k].plays++;
-          changedAlb.add(k); nAlb++;
-        }
-      }
-      if (tracksReady && l.ts > trackFromTs) {
-        if (l.ts > latestTrk) latestTrk = l.ts;
-        if (l.track) {
-          const kt = normalizeKey(l.artist, l.track) + '|' + normalizeKey('', l.album);
-          if (!_lastfmTrackCounts[kt]) _lastfmTrackCounts[kt] = { artist: l.artist, track: l.track, album: l.album || '', plays: 0 };
-          _lastfmTrackCounts[kt].plays++;
-          changedTrk.add(kt); nTrk++;
-        }
-      }
-    }
-
-    const nowIso = new Date().toISOString();
-    if (changedAlb.size) {
-      lastfmData = Object.values(_lastfmCounts);
-      applyLastfmPlaysToAlbums(lastfmData);
-      if (window._sb) {
-        await sbUpsert('lastfm_data', [...changedAlb].map(k => {
-          const d = _lastfmCounts[k];
-          return { artist: d.artist, album: d.album, plays: d.plays, updated_at: nowIso };
-        }), 'artist,album');
-      }
-    }
-    if (changedTrk.size && window._sb) {
-      // Uniquement les lignes modifiées — pas un flush des ~200k morceaux
-      await sbUpsert('lastfm_tracks', [...changedTrk].map(kt => {
-        const d = _lastfmTrackCounts[kt];
-        return { artist: d.artist, track: d.track, album: d.album || '', plays: d.plays, updated_at: nowIso };
-      }), 'artist,track,album');
-    }
-
-    if (latestAlb > albumFromTs) {
-      localStorage.setItem(LASTFM_SYNC_KEY, String(latestAlb));
-      if (window._sb) window._sb.from('meta').upsert({ key: 'lastfm_sync_ts', value: String(latestAlb) }, { onConflict: 'key' }).then(() => {});
-    }
-    if (tracksReady && latestTrk > trackFromTs) {
-      localStorage.setItem(LB_TRACKS_COUNTED_KEY, String(latestTrk));
-      if (window._sb) window._sb.from('meta').upsert({ key: 'lb_tracks_counted_ts', value: String(latestTrk) }, { onConflict: 'key' }).then(() => {});
-    }
-    updateLastSyncLabel();
-
-    if (changedAlb.size || changedTrk.size) {
-      invalidateCache();
-      saveToStorage();
-      renderAlbums();
-      updateNavBadges();
-      if (document.getElementById('sec-tracks')?.classList.contains('active')) renderTracks();
-      if (document.getElementById('sec-missing-tracks')?.classList.contains('active')) renderMissingTracks();
-    }
-
-    const tracksNote = tracksReady ? '' : ' — morceaux non comptés (cache morceaux pas encore chargé, ils le seront au prochain passage)';
-    if (!listens.length) {
-      say(`✓ Déjà à jour — aucune nouvelle écoute sur ListenBrainz (${user})${tracksNote}`, 'ok');
-    } else {
-      say(`✓ ListenBrainz : +${listens.length.toLocaleString('fr-FR')} écoute(s) — ${nAlb.toLocaleString('fr-FR')} sur des albums, ${nTrk.toLocaleString('fr-FR')} sur des morceaux${tracksNote}`, 'ok');
-      toast(`ListenBrainz : +${listens.length.toLocaleString('fr-FR')} écoute(s)`);
-    }
-    if (!silent && bar) bar.style.width = '100%';
-  } catch(e) {
-    if (silent) console.log('Auto-sync ListenBrainz ignorée :', e.message);
-    else say('Erreur ListenBrainz : ' + e.message, 'err');
-  } finally {
-    _lastfmSyncRunning = false;
-    if (!silent && progress) progress.style.display = 'none';
   }
 }
 
@@ -6594,12 +6292,12 @@ async function syncListenBrainz() {
   const progress = document.getElementById('lastfm-progress');
   const bar = document.getElementById('lastfm-bar');
   const progressLabel = document.getElementById('lastfm-progress-label');
-  const user = getListenBrainzUser() || 'terant';
+  const user = (document.getElementById('lastfm-user')?.value || 'terant').trim();
 
   // Toggle pause si sync en cours
   if (_lbSyncRunning) {
     _lbSyncAbort = true;
-    btn.textContent = '🆔 MBID ListenBrainz';
+    btn.textContent = '🔵 Sync ListenBrainz';
     return;
   }
 
@@ -6662,6 +6360,7 @@ async function syncListenBrainz() {
   let totalFetched = (() => { try { const cp = JSON.parse(localStorage.getItem('lb_checkpoint')||'null'); return (_restoredFromCheckpoint && cp) ? cp.totalFetched : 0; } catch(e) { return 0; } })();
   let latestTs = lastSyncTs;
   let maxTs = (() => { try { const cp = JSON.parse(localStorage.getItem('lb_checkpoint')||'null'); return (_restoredFromCheckpoint && cp) ? cp.maxTs : null; } catch(e) { return null; } })();
+  let firstTs = 0; // ts de l'écoute la plus récente vue (progression incrémentale)
   let done = false;
   let errorStreak = 0;
   let albumsMbidEnriched = 0;
@@ -6673,13 +6372,11 @@ async function syncListenBrainz() {
 
   while (!done && !_lbSyncAbort) {
     try {
-      let url;
-      if (isIncremental) {
-        url = `${LB_BASE}/user/${encodeURIComponent(user)}/listens?count=1000&min_ts=${lastSyncTs}`;
-      } else {
-        url = `${LB_BASE}/user/${encodeURIComponent(user)}/listens?count=1000`;
-        if (maxTs) url += `&max_ts=${maxTs}`;
-      }
+      // Pagination à reculons (max_ts) dans les DEUX modes : on part du plus récent et on
+      // recule page par page. En incrémental, on s'arrête dès qu'on atteint lastSyncTs.
+      // (Avant : une seule page min_ts → 1 000 écoutes max par sync incrémental.)
+      let url = `${LB_BASE}/user/${encodeURIComponent(user)}/listens?count=1000`;
+      if (maxTs) url += `&max_ts=${maxTs}`;
 
       await new Promise(r => setTimeout(r, 300));
       const res = await fetch(url);
@@ -6702,6 +6399,7 @@ async function syncListenBrainz() {
 
       if (!listens.length) { done = true; break; }
 
+      let reachedLastSync = false;
       listens.forEach(listen => {
         const ts      = listen.listened_at || 0;
         const meta    = listen.track_metadata || {};
@@ -6715,8 +6413,11 @@ async function syncListenBrainz() {
         const relMbid  = mbMap.release_mbid    || addInfo.release_mbid    || '';
 
         if (ts > latestTs) latestTs = ts;
-        // Pour sync complète : avancer vers le passé
-        if (!isIncremental && (!maxTs || ts < maxTs)) maxTs = ts - 1;
+        if (!firstTs) firstTs = ts;
+        // Avancer vers le passé (les deux modes)
+        if (!maxTs || ts < maxTs) maxTs = ts - 1;
+        // Incrémental : écoute déjà couverte par le sync précédent → ignorée, et fin après cette page
+        if (isIncremental && ts <= lastSyncTs) { reachedLastSync = true; return; }
 
         if (!artist) return;
         totalFetched++;
@@ -6753,17 +6454,26 @@ async function syncListenBrainz() {
         }
       });
 
-      // Sync incrémentale : une seule page (écoutes récentes triées desc)
-      if (isIncremental || listens.length < 1000) { done = true; }
+      // Fin : dernière page (incomplète) ou, en incrémental, date du sync précédent atteinte
+      if (listens.length < 1000 || reachedLastSync) { done = true; }
 
-      // Progression
-      const pct = totalListens > 0 ? Math.min(99, Math.round(totalFetched / totalListens * 100)) : 0;
-      bar.style.width = pct + '%';
-      progressLabel.textContent = `${totalFetched.toLocaleString('fr-FR')} / ${totalListens.toLocaleString('fr-FR')} écoutes parcourues — ${albumsMbidEnriched} album(s) + ${tracksMbidEnriched} morceau(x) enrichis en MBID`;
+      // Progression — en incrémental, le total LB (tout l'historique) n'a pas de sens comme
+      // dénominateur : on estime l'avancement par le temps parcouru depuis le dernier sync.
+      let pct;
+      if (isIncremental) {
+        const span = (firstTs || 0) - lastSyncTs;
+        pct = span > 0 ? Math.min(99, Math.round(((firstTs - maxTs) / span) * 100)) : 0;
+        progressLabel.textContent = `${totalFetched.toLocaleString('fr-FR')} nouvelle(s) écoute(s) parcourue(s) depuis le ${new Date(lastSyncTs * 1000).toLocaleDateString('fr-FR')} — ${albumsMbidEnriched} album(s) + ${tracksMbidEnriched} morceau(x) enrichis en MBID`;
+      } else {
+        pct = totalListens > 0 ? Math.min(99, Math.round(totalFetched / totalListens * 100)) : 0;
+        progressLabel.textContent = `${totalFetched.toLocaleString('fr-FR')} / ${totalListens.toLocaleString('fr-FR')} écoutes parcourues — ${albumsMbidEnriched} album(s) + ${tracksMbidEnriched} morceau(x) enrichis en MBID`;
+      }
+      bar.style.width = Math.max(0, pct) + '%';
 
       // Checkpoint + flush périodique toutes les 50 000 écoutes
+      // (checkpoint réservé au sync complet : en incrémental, une reprise repart simplement du haut)
       if (totalFetched > 0 && totalFetched % 50000 < 1000) {
-        _saveLbCheckpoint(maxTs, totalFetched);
+        if (!isIncremental) _saveLbCheckpoint(maxTs, totalFetched);
         progressLabel.textContent += ' — sauvegarde…';
         await _flushLbToSupabase(false);
       }
@@ -6780,8 +6490,10 @@ async function syncListenBrainz() {
   lastfmData = Object.values(_lastfmCounts);
 
   if (_lbSyncAbort) {
-    _saveLbCheckpoint(maxTs, totalFetched);
-    status.textContent = `⏸ LB interrompu — ${totalFetched.toLocaleString('fr-FR')} écoutes traitées — checkpoint sauvegardé`;
+    if (!isIncremental) _saveLbCheckpoint(maxTs, totalFetched);
+    status.textContent = isIncremental
+      ? `⏸ LB interrompu — ${totalFetched.toLocaleString('fr-FR')} écoutes traitées — le prochain incrémental repartira du ${new Date(lastSyncTs * 1000).toLocaleDateString('fr-FR')}`
+      : `⏸ LB interrompu — ${totalFetched.toLocaleString('fr-FR')} écoutes traitées — checkpoint sauvegardé`;
     status.className = 'status ok';
   } else {
     if (latestTs > lastSyncTs) {
@@ -6803,7 +6515,7 @@ async function syncListenBrainz() {
   if (document.getElementById('sec-missing-tracks')?.classList.contains('active')) renderMissingTracks();
 
   progress.style.display = 'none';
-  btn.textContent = '🆔 MBID ListenBrainz';
+  btn.textContent = '🔵 Sync ListenBrainz';
   _lbSyncRunning = false;
 }
 
@@ -7209,22 +6921,14 @@ async function fetchSingleMarketplaceEstimate(idSid) {
 // — le bouton de traitement en masse de la wishlist couvre déjà le nouvel essai). Toujours
 // préfixé "≈" quand un prix est affiché, pour rappeler que ce n'est pas un pressage confirmé.
 function wishlistValueCell(w) {
-  // v2026.10.24-02 : prix cible (w.targetPrice) affiché sous l'estimation, 🔥 si l'estimation
-  // passe sous le seuil ; clic sur la cellule pour fixer/modifier le prix cible.
-  const fmt = n => Number(n).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  let main;
-  if (w.marketplace_no_match) main = `<span style="color:var(--text3);font-size:11px" title="Aucun résultat Discogs pour cette recherche">∅</span>`;
-  else if (w.marketplace_price != null) {
+  if (w.marketplace_no_match) return `<span style="color:var(--text3);font-size:11px" title="Aucun résultat Discogs pour cette recherche">∅</span>`;
+  if (w.marketplace_price != null) {
     const cur = w.marketplace_currency === 'EUR' ? '€' : (w.marketplace_currency || '');
     const age = w.marketplace_fetched_at ? formatProvenanceAge(w.marketplace_fetched_at) : '';
     const tip = (age ? 'Estimé ' + age : '') + ' — correspondance approximative (' + (w.marketplace_matched_title || '?') + '), pressage non garanti';
-    const deal = wishIsDeal(w);
-    main = `<span title="${esc(tip)}" style="font-family:var(--mono);font-size:12px;color:${deal ? 'var(--amber)' : 'var(--accent)'};font-weight:${deal ? 600 : 400}">${deal ? '🔥 ' : ''}≈ ${fmt(w.marketplace_price)} ${cur}</span>`;
-  } else main = `<span style="color:var(--text3);font-size:11px">–</span>`;
-  const target = w.targetPrice != null
-    ? `<div style="font-family:var(--mono);font-size:10px;color:var(--text3)">cible ≤ ${fmt(w.targetPrice)} €</div>`
-    : `<div style="font-size:10px;color:var(--text3);opacity:0.6">+ prix cible</div>`;
-  return `<div onclick="event.stopPropagation();promptWishTarget(${w.id})" style="cursor:pointer" title="Cliquer pour définir le prix cible (bon plan 🔥 quand l'estimation passe dessous)">${main}${target}</div>`;
+    return `<span title="${esc(tip)}" style="font-family:var(--mono);font-size:12px;color:var(--accent)">≈ ${Number(w.marketplace_price).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${cur}</span>`;
+  }
+  return `<span style="color:var(--text3);font-size:11px">–</span>`;
 }
 // pas de discogsId du tout → "–" neutre (pas le sujet ici, cf. onglet "IDs manquants") ; ID
 // présent mais jamais estimé/estimation ratée → badge cliquable "⚠️ Sans estimation" qui
@@ -8253,18 +7957,11 @@ function addToWishlist(artist, album, year, source, plays, rymRating, notes) {
   let prio = 'low';
   if (plays >= 50 || rymRating >= 4) prio = 'high';
   else if (plays >= 10 || rymRating >= 3.5) prio = 'mid';
-  const newId = uid();
-  wishlist.push({ id: newId, artist, album, year: year || '', source: source || 'manual',
+  wishlist.push({ id: uid(), artist, album, year: year || '', source: source || 'manual',
     prio, plays: plays || 0, rymRating: rymRating || 0, notes: notes || '', addedAt: Date.now() });
   updateNavBadges();
   saveToStorage();
-  toastUndo(`Ajouté à la wishlist : ${artist} — ${album}`, () => {
-    wishlist = wishlist.filter(w => w.id !== newId);
-    // le statut last.fm « wishlist » éventuellement posé en même temps n'a plus lieu d'être
-    const k = normalizeKey(artist, album);
-    if (_lastfmStatus[k] === 'wishlist') delete _lastfmStatus[k];
-    invalidateCache(); saveToStorage(); refreshVisibleViews();
-  });
+  toast(`Ajouté à la wishlist : ${artist} — ${album}`);
 }
 
 
@@ -8276,8 +7973,6 @@ function openWishModal(id) {
   document.getElementById('wish-f-year').value   = w?.year   || '';
   document.getElementById('wish-f-prio').value   = w?.prio   || 'mid';
   document.getElementById('wish-f-notes').value  = w?.notes  || '';
-  const tf = document.getElementById('wish-f-target');
-  if (tf) tf.value = w?.targetPrice != null ? String(w.targetPrice).replace('.', ',') : '';
   document.getElementById('modal-wish').classList.add('open');
 }
 
@@ -8289,38 +7984,25 @@ function saveWish() {
   const year  = document.getElementById('wish-f-year').value.trim();
   const prio  = document.getElementById('wish-f-prio').value;
   const notes = document.getElementById('wish-f-notes').value.trim();
-  const tRaw = (document.getElementById('wish-f-target')?.value || '').trim().replace(',', '.');
-  const targetPrice = tRaw === '' ? undefined : parseFloat(tRaw);
-  if (targetPrice !== undefined && (isNaN(targetPrice) || targetPrice < 0)) { toast('Prix cible invalide', 'warn'); return; }
   if (id) {
     const w = wishlist.find(x => x.id == id);
-    if (w) {
-      Object.assign(w, { artist, album, year, prio, notes });
-      if (targetPrice === undefined) delete w.targetPrice; else w.targetPrice = Math.round(targetPrice * 100) / 100;
-    }
+    if (w) Object.assign(w, { artist, album, year, prio, notes });
   } else {
     const key = normalizeKey(artist, album);
     if (wishlist.find(w => normalizeKey(w.artist, w.album) === key)) {
       toast('Déjà dans la wishlist', 'warn'); return;
     }
-    wishlist.push({ id: uid(), artist, album, year, source: 'manual', prio, plays: 0, rymRating: (lookupRym(artist, album) || lookupRym(cleanDiscogsArtist(artist), album))?.rating || 0, notes, addedAt: Date.now(), ...(targetPrice !== undefined ? { targetPrice: Math.round(targetPrice * 100) / 100 } : {}) });
+    wishlist.push({ id: uid(), artist, album, year, source: 'manual', prio, plays: 0, rymRating: (lookupRym(artist, album) || lookupRym(cleanDiscogsArtist(artist), album))?.rating || 0, notes, addedAt: Date.now() });
   }
   document.getElementById('modal-wish').classList.remove('open');
   renderWishlist(); updateNavBadges(); saveToStorage();
 }
 
 function deleteWish(id) {
-  const idx = wishlist.findIndex(w => w.id === id);
-  if (idx === -1) return;
-  const entry = wishlist[idx];
-  wishlist.splice(idx, 1);
+  if (!confirm('Retirer de la wishlist ?')) return;
+  wishlist = wishlist.filter(w => w.id !== id);
   selectedWishIds.delete(id);
   renderWishlist(); updateNavBadges(); saveToStorage();
-  // Plus de confirm() : la suppression est annulable depuis le toast (v2026.10.24-02)
-  toastUndo(`Retiré de la wishlist : ${entry.artist} — ${entry.album}`, () => {
-    wishlist.splice(Math.min(idx, wishlist.length), 0, entry);
-    saveToStorage(); refreshVisibleViews();
-  });
 }
 
 // markWishAcquired supprimée (v2026.07.10-03) : ouvrait la modale d'ajout manuel
@@ -8470,8 +8152,7 @@ function renderForSale() {
   const badge = document.getElementById('nav-forsale-count');
   if (badge) badge.textContent = list.length;
   const tbody = document.getElementById('forsale-tbody');
-  renderSalesSummary();
-  if (!list.length) { tbody.innerHTML = '<tr><td colspan="7"><div class="empty"><div class="empty-icon">💸</div>Aucun album à vendre</div></td></tr>'; return; }
+  if (!list.length) { tbody.innerHTML = '<tr><td colspan="6"><div class="empty"><div class="empty-icon">💸</div>Aucun album à vendre</div></td></tr>'; return; }
   const fmtBadge = a => [a.cd?'<span class="badge badge-cd">CD</span>':'', a.flac?'<span class="badge badge-flac">FLAC</span>':'', a.mp3?'<span class="badge badge-mp3">MP3</span>':''].filter(Boolean).join('');
    const noteCell = a => a.note ? `<span style="font-family:var(--mono);font-size:12px;color:var(--accent)">${a.note.toFixed(1)}<span style="font-size:10px;opacity:0.7">★</span></span>` : `<span style="color:var(--text3);font-size:11px">–</span>`;
   tbody.innerHTML = list.map(a => `<tr>
@@ -8480,17 +8161,11 @@ function renderForSale() {
     <td><div class="badges-cell">${fmtBadge(a)}</div></td>
     <td>${noteCell(a)}</td>
     <td>${discogsValueCell(a)}</td>
-    <td style="white-space:nowrap" title="État disque / pochette (échelle Goldmine) — repris dans l'annonce et le journal des ventes">${conditionSelectHtml('', a.condition?.media, `setAlbumCondition('${sid(a.id)}','media',this.value)`, true)} ${conditionSelectHtml('', a.condition?.sleeve, `setAlbumCondition('${sid(a.id)}','sleeve',this.value)`, true)}</td>
-    <td style="display:flex;gap:4px;align-items:center">
-      <button class="btn btn-sm btn-accent" onclick="openSaleModal('${sid(a.id)}')" title="Enregistrer la vente (prix, date, canal)">💰 Vendu</button>
-      <button class="btn btn-sm" onclick="copyListingText('${sid(a.id)}')" title="Copier un texte d'annonce prêt à coller">📝</button>
-      ${searchMenuBtn(a.artist, a.album)}
-      <button class="btn btn-sm" onclick="unmarkForSale('${sid(a.id)}')" title="Retirer de la vente sans l'enregistrer comme vendu">✕</button>
-    </td>
+    <td><button class="btn btn-sm" onclick="unmarkForSale('${sid(a.id)}')" title="Retirer">✓</button></td>
   </tr>`).join('');
 }
 
-function markForSale(id, opts) {
+function markForSale(id) {
   const realId = unsid(id);
   const a = albums.find(x => x.id === realId || x.id === String(realId));
   if (!a) return;
@@ -8498,19 +8173,15 @@ function markForSale(id, opts) {
   if (!a.folders) a.folders = [];
   if (!a.folders.includes('forsale')) a.folders.push('forsale');
   invalidateCache(); saveToStorage(); renderDiscographie(); renderForSale(); renderAlbums(); updateNavBadges();
-  if (document.getElementById('sec-ratesession')?.classList.contains('active')) rsRenderFolderInfo(rsCurrentAlbum());
-  if (!opts?.silent) toastUndo(`${a.artist} — ${a.album} marqué à vendre`, () => unmarkForSale(id, { silent: true }));
+  toast(`${a.artist} — ${a.album} marqué à vendre`);
 }
-// opts.silent : pas de toast (appel depuis une annulation ou depuis confirmSale qui a le sien)
-function unmarkForSale(id, opts) {
+function unmarkForSale(id) {
   const realId = unsid(id);
   const a = albums.find(x => x.id === realId || x.id === String(realId));
   if (!a) return;
   a.forSale = false;
   if (a.folders) a.folders = a.folders.filter(f => f !== 'forsale');
   invalidateCache(); saveToStorage(); renderDiscographie(); renderForSale(); renderAlbums(); updateNavBadges();
-  if (document.getElementById('sec-ratesession')?.classList.contains('active')) rsRenderFolderInfo(rsCurrentAlbum());
-  if (!opts?.silent) toastUndo(`${a.artist} — ${a.album} retiré de la vente`, () => markForSale(id, { silent: true }));
 }
 
 // ===================== ALL TRACKS =====================
@@ -9237,12 +8908,8 @@ function wishFilteredList() {
   const sf   = document.getElementById('filter-wish-source')?.value || '';
   const pf   = document.getElementById('filter-wish-prio')?.value   || '';
   const yf   = (document.getElementById('filter-wish-year')?.value  || '').trim();
-  const df   = document.getElementById('filter-wish-deal')?.value || '';
 
   return wishlist.filter(w => {
-    if (df === 'deal' && !wishIsDeal(w)) return false;
-    if (df === 'target' && w.targetPrice == null) return false;
-    if (df === 'notarget' && w.targetPrice != null) return false;
     return (!q    || (w.artist+' '+w.album).toLowerCase().includes(q))
         && (!af   || w.artist.toLowerCase().includes(af))
         && (!albf || w.album.toLowerCase().includes(albf))
@@ -9250,7 +8917,6 @@ function wishFilteredList() {
         && (!pf   || w.prio   === pf)
         && (!yf   || (w.year||'').startsWith(yf));
   }).sort((a, b) => {
-    if (wishIsDeal(a) !== wishIsDeal(b)) return wishIsDeal(a) ? -1 : 1; // bons plans en tête
     const po = { high: 0, mid: 1, low: 2 };
     if (po[a.prio] !== po[b.prio]) return po[a.prio] - po[b.prio];
     return wishPlays(b) - wishPlays(a);
@@ -9262,7 +8928,7 @@ function renderWishlist() {
   const list = wishFilteredList();
 
   const ctr = document.getElementById('wish-counter');
-  if (ctr) { const nd = wishDealsCount(); ctr.textContent = list.length + ' / ' + wishlist.length + ' entrées' + (nd ? ` · 🔥 ${nd} bon${nd > 1 ? 's' : ''} plan${nd > 1 ? 's' : ''}` : ''); }
+  if (ctr) ctr.textContent = list.length + ' / ' + wishlist.length + ' entrées';
 
   const tbody = document.getElementById('wish-tbody');
   if (!list.length) {
@@ -9299,7 +8965,6 @@ function renderWishlist() {
     <td>${wishlistValueCell(w)}</td>
     <td style="font-size:11px;color:var(--text3)" title="${w.addedAt ? new Date(w.addedAt).toLocaleString('fr-FR') : ''}">${w.addedAt ? new Date(w.addedAt).toLocaleDateString('fr-FR') : '–'}</td>
     <td style="display:flex;gap:4px">
-      ${searchMenuBtn(w.artist, w.album)}
       <button class="btn btn-sm" onclick="openWishModal(${w.id})" title="Modifier">✎</button>
       <button class="btn btn-sm btn-danger" onclick="deleteWish(${w.id})" title="Supprimer">✕</button>
     </td>
@@ -9833,7 +9498,6 @@ function renderDiscographie() {
   if (!slice.length) {
     tbody.innerHTML = '<tr><td colspan="11"><div class="empty"><div class="empty-icon">📀</div>Aucune entrée</div></td></tr>';
     document.getElementById('disco-page-info').textContent = '';
-    renderMosaic('discographie', []);
   // updateNavBadges called by saveToStorage
     renderBulkActionsBar();
     return;
@@ -9917,14 +9581,13 @@ function renderDiscographie() {
         </div>
       </td>
       <td onclick="event.stopPropagation()" style="display:flex;gap:4px;align-items:center">
-        ${assocBtn}${unlinkBtn}${searchMenuBtn(a.artist, a.album)}
+        ${assocBtn}${unlinkBtn}
         <button class="btn btn-sm" onclick="event.stopPropagation();${a.forSale?'unmarkForSale':'markForSale'}('${safeId}')" title="${a.forSale?'Retirer de la vente':'Marquer à vendre'}" style="${a.forSale?'color:var(--amber)':''}">💸</button>
       </td>
     </tr>`;
   }).join('');
 
   document.getElementById('disco-page-info').textContent = `Page ${discoPage} / ${pages} — ${total} entrées`;
-  renderMosaic('discographie', slice);
   updateNavBadges();
   renderBulkActionsBar();
   const selAllDiscoCb = document.getElementById('select-all-disco');
@@ -10271,103 +9934,49 @@ document.getElementById('modal-rym-assoc').addEventListener('click', function(e)
 });
 
 
-// v2026.12.08-06 : import de l'export CSV RYM (« tairanteuh-music-export.csv »), réécrit.
-// Colonnes : RYM Album, First Name, Last Name, First Name localized, Last Name localized, Title,
-// Release_Date, Rating, Ownership, Purchase Date, Media Type.
-// Contrairement aux pages HTML (Ctrl+S), l'export porte la DATE DE PARUTION → plus besoin de
-// MusicBrainz pour les albums RYM. Corrections par rapport à l'ancienne version (qui n'avait plus
-// de bouton) :
-//  - note sur 10 dans l'export (6 = 3★) → divisée par 2 ;
-//  - FUSION avec rymData au lieu de tout remplacer (genre, type de sortie… conservés) ; l'export
-//    fait foi pour la note, l'année, la possession et l'identifiant ;
-//  - entités HTML décodées (« Rainy Miller &amp; Bianca Scout ») ;
-//  - albums possédés non notés gardés (« o », note 0) — l'onglet RYM « Non notés » s'en sert ;
-//  - possession : « o » → type de support (CD, MP3…) ou « Owned », comme le texte des pages HTML.
-function decodeHtmlEntities(s) {
-  if (!s || s.indexOf('&') < 0) return s || '';
-  return s.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|#39);/gi, (m, e) => {
-    const k = e.toLowerCase();
-    if (k === 'amp') return '&';
-    if (k === 'lt') return '<';
-    if (k === 'gt') return '>';
-    if (k === 'quot') return '"';
-    if (k === 'apos' || k === '#39') return "'";
-    const code = k.startsWith('#x') ? parseInt(k.slice(2), 16) : parseInt(k.slice(1), 10);
-    return Number.isFinite(code) ? String.fromCodePoint(code) : m;
-  });
-}
-
 async function importRYM(input) {
   const file = input.files[0]; if (!file) return;
   const status = document.getElementById('status-rym');
   status.textContent = 'Lecture…'; status.className = 'status';
   try {
     const text = await readFile(file);
-    const rows = parseCSV(text.replace(/^﻿/, ''));
-    if (!rows.length) throw new Error('fichier vide');
-    const isRymExport = 'release_date' in rows[0] || 'rym album' in rows[0];
-    // Échelle : l'export RYM note sur 10 ; un CSV « maison » peut déjà être sur 5
-    const rawMax = Math.max(0, ...rows.map(r => parseFloat(r['rating'] || r['rym rating'] || r['note'] || '0') || 0));
-    const scale = isRymExport || rawMax > 5 ? 2 : 1;
-
-    const byKey = new Map(), byId = new Map();
-    rymData.forEach(r => {
-      const k = normalizeKey(r.artist, r.album);
-      if (!byKey.has(k)) byKey.set(k, r);
-      if (r.rymId && !byId.has(r.rymId)) byId.set(r.rymId, r);
-    });
-
-    let added = 0, updated = 0, skipped = 0, dated = 0;
+    const rows = parseCSV(text);
+    let imported = 0;
+    const parsed = [];
     rows.forEach(row => {
+      // Colonnes export natif RYM :
+      // "RYM Rating","First Name","Last Name","Title","Release_Date","Genres","Labels","Catalog#","Review"
+      // Ou variante : "Rating","Artist","Album"
+      const rating = parseFloat(
+        row['rym rating'] || row['rating'] || row['note'] || '0'
+      );
+      if (!rating) return;
+
+      // Nom artiste : soit colonne "Artist", soit "First Name" + "Last Name"
       let artist = row['artist'] || row['artist name'] || '';
-      if (!artist) artist = [row['first name'], row['last name']].map(v => (v || '').trim()).filter(Boolean).join(' ');
-      artist = decodeHtmlEntities(artist).trim();
-      const album = decodeHtmlEntities(row['title'] || row['album'] || row['album title'] || '').trim();
-      if (!artist || !album) { skipped++; return; }
-
-      const rating = Math.round(((parseFloat(row['rym rating'] || row['rating'] || row['note'] || '0') || 0) / scale) * 2) / 2;
-      const ownRaw = (row['ownership'] || '').trim().toLowerCase();
-      const owned = ownRaw === 'o' || (ownRaw && ownRaw !== 'n' && ownRaw !== 'w' && ownRaw !== 'u');
-      const ownership = owned ? ((row['media type'] || '').trim() || 'Owned') : '';
-      // Ni noté ni possédé (catalogué seulement) : ignoré, comme l'import HTML
-      if (!rating && !owned) { skipped++; return; }
-      const y = parseYearLoose(row['release_date'] || row['year'] || '');
-      const year = y ? String(y) : '';
-      const genre = decodeHtmlEntities(row['genres'] || row['genre'] || '');
-      const rymId = parseInt(row['rym album'], 10) || null;
-
-      const k = normalizeKey(artist, album);
-      // Identifiant RYM d'abord (posé par l'import HTML) : les pages HTML écrivent parfois le titre
-      // ou l'artiste autrement (« 新しい日の誕生 [Birth of a New Day] », collaborations) — on garde
-      // alors le libellé déjà connu (associations manuelles indexées dessus) et on complète.
-      const ex = (rymId && byId.get(rymId)) || byKey.get(k);
-      if (ex) {
-        ex.rating = rating;
-        ex.ownership = ownership;
-        if (year) { if (!parseYearLoose(ex.year)) dated++; ex.year = year; }
-        if (genre) ex.genre = genre;
-        if (rymId) ex.rymId = rymId;
-        updated++;
-      } else {
-        const r = { artist, album, rating, year, genre, ownership, rymId, rymType: '' };
-        rymData.push(r);
-        byKey.set(k, r);
-        if (rymId) byId.set(rymId, r);
-        added++;
-        if (year) dated++;
+      if (!artist) {
+        const fn = (row['first name'] || '').trim();
+        const ln = (row['last name'] || '').trim();
+        artist = [fn, ln].filter(Boolean).join(' ');
       }
+
+      const album = row['title'] || row['album'] || row['album title'] || '';
+      if (!artist || !album) return;
+
+      const year = (row['release_date'] || row['year'] || '').slice(0, 4);
+      const genre = row['genres'] || row['genre'] || '';
+
+      parsed.push({ artist: artist.trim(), album: album.trim(), rating, year, genre });
+      imported++;
     });
 
-    const withYear = rymData.filter(r => parseYearLoose(r.year)).length;
-    status.textContent = `✓ Export RYM : ${added} ajouté(s), ${updated} mis à jour${skipped ? `, ${skipped} ignoré(s) (ni notés ni possédés)` : ''} — ${withYear.toLocaleString('fr-FR')} / ${rymData.length.toLocaleString('fr-FR')} albums RYM avec une année`;
+    rymData = parsed;
+    status.textContent = `✓ ${imported} ratings RYM chargés`;
     status.className = 'status ok';
-    delete _cache.rymIndex;
     renderRYM();
     updateNavBadges();
     saveToStorage();
-    if (typeof refreshRymDatingInfo === 'function') refreshRymDatingInfo();
-    if (document.getElementById('sec-tops')?.classList.contains('active')) renderTops();
-    toast(`RYM : ${added + updated} albums importés, ${dated} nouvellement datés`);
+    toast(`RYM : ${imported} ratings importés`);
   } catch(e) {
     status.textContent = 'Erreur : ' + e.message;
     status.className = 'status err';
@@ -10709,7 +10318,7 @@ function resetStockFilters() {
 
 function resetWishlistFilters() {
   ['filter-wish-artist', 'filter-wish-album', 'filter-wish-year'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
-  ['filter-wish-source', 'filter-wish-prio', 'filter-wish-deal'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+  ['filter-wish-source', 'filter-wish-prio'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
   renderWishlist();
 }
 
@@ -10930,10 +10539,6 @@ async function importRYMHtml(input) {
         const albumEl = row.querySelector('.or_q_album .album');
         if (!albumEl) return;
         const album = albumEl.textContent.trim();
-        // v2026.12.08-05 : identifiant RYM (ordre de création des fiches → sorties récentes datées
-        // en premier) et type de sortie (album / ep / comp / single…), lus dans le lien
-        const rymId = parseInt(((albumEl.getAttribute('title') || '').match(/Album(\d+)/) || [])[1], 10) || null;
-        const rymType = ((albumEl.getAttribute('href') || '').match(/\/release\/([a-z]+)\//) || [])[1] || '';
 
         if (!artist || !album) return;
 
@@ -10955,11 +10560,9 @@ async function importRYMHtml(input) {
         if (existing) {
           existing.rating = rating;
           existing.ownership = ownership;
-          if (rymId) existing.rymId = rymId;
-          if (rymType) existing.rymType = rymType;
           totalUpdated++;
         } else {
-          rymData.push({ artist, album, rating, year: '', genre: '', ownership, rymId, rymType });
+          rymData.push({ artist, album, rating, year: '', genre: '', ownership });
           totalNew++;
         }
       });
@@ -10983,8 +10586,6 @@ async function importRYMHtml(input) {
     updateNavBadges();
     saveToStorage();
     toast(`RYM : ${totalParsed} ratings importés`);
-    applyCachedYearsToRym();
-    refreshRymDatingInfo();
   }
 
   input.value = '';
@@ -11340,14 +10941,12 @@ function exportJSON() {
     listeningHeatmap, listeningHeatmapComputedAt: _listeningHeatmapComputedAt,
     genreEvolution, genreEvolutionComputedAt: _genreEvolutionComputedAt,
     marketValueHistory,
-    salesLog,
     albumTracksCache,
     exportedAt: new Date().toISOString(),
     version: 3
   }, null, 2);
   download('discothèque_backup.json', data, 'application/json');
   toast('Export JSON téléchargé ✓');
-  markBackupDone('json');
 }
 
 async function reimportJSON(input) {
@@ -11406,7 +11005,6 @@ async function reimportJSON(input) {
       genreEvolution = data.genreEvolution || [];
       _genreEvolutionComputedAt = data.genreEvolutionComputedAt || null;
       marketValueHistory = data.marketValueHistory || [];
-      if (Array.isArray(data.salesLog)) salesLog = data.salesLog;
       albumTracksCache = data.albumTracksCache || {};
       summary.push(`${wishlist.length + trackWishlist.length} entrées wishlist`, 'Insights/valeur collection/tracklists');
     }
@@ -11497,7 +11095,6 @@ function exportOfflineAndroid() {
     plays: a.plays || 0,
     label: a.label || '', catno: a.catno || '',
     isCompilation: !!a.isCompilation,
-    tags: a.tags || [],
     kind: 'owned',
     // Prix Discogs (demandé par Antoine) : prix le plus bas uniquement — médiane/plus haut
     // non disponibles via l'API Discogs officielle documentée (seul /marketplace/stats est
@@ -11538,8 +11135,6 @@ function exportOfflineAndroid() {
     price: w.marketplace_price ?? null,
     priceCurrency: w.marketplace_currency || 'EUR',
     priceApprox: true,
-    target: w.targetPrice ?? null,
-    deal: wishIsDeal(w),
   }));
   const fullList = [...list, ...extra, ...wish];
   const html = buildOfflineHtml(fullList);
@@ -11588,7 +11183,7 @@ function buildOfflineHtml(list) {
     '<div class="row">',
     '<select id="f-folder"><option value="">Tous dossiers</option><option value="discographie">Discographie</option><option value="ok">Ok</option><option value="stock">Stock</option><option value="forsale">Vendre</option></select>',
     '<select id="f-format"><option value="">Tous formats</option><option value="cd">💿 CD</option><option value="num">🖥 Numérique</option></select>',
-    '<select id="f-status"><option value="">Tout (collection + découvertes + wishlist)</option><option value="owned">En collection seulement</option><option value="discover">🔭 Découvertes RYM/last.fm</option><option value="wishlist">🎯 Wishlist</option><option value="deal">🔥 Bons plans wishlist</option></select>',
+    '<select id="f-status"><option value="">Tout (collection + découvertes + wishlist)</option><option value="owned">En collection seulement</option><option value="discover">🔭 Découvertes RYM/last.fm</option><option value="wishlist">🎯 Wishlist</option></select>',
     '<select id="sort"><option value="artist">Tri : Artiste</option><option value="year">Tri : Année</option><option value="note">Tri : Note MB</option><option value="plays">Tri : Écoutes</option><option value="price">Tri : Prix</option></select>',
     '</div>',
     '<div class="row"><label class="check"><input type="checkbox" id="f-rym" checked> Inclure RYM</label><label class="check"><input type="checkbox" id="f-lastfm" checked> Inclure last.fm</label></div>',
@@ -11608,7 +11203,7 @@ function buildOfflineHtml(list) {
     '    if(qArtist && norm(a.artist).indexOf(qArtist)===-1) return false;',
     '    if(qAlbum && norm(a.album).indexOf(qAlbum)===-1) return false;',
     "    if(qYear && String(a.year||'').indexOf(qYear)===-1) return false;",
-    "    if(status==='deal'){ if(!a.deal) return false; } else if(status && a.kind!==status) return false;",
+    "    if(status && a.kind!==status) return false;",
     "    if(a.kind==='discover' && !((a.fromRym&&rymOn)||(a.fromLastfm&&lastfmOn))) return false;",
     '    if(folder && (a.folders||[]).indexOf(folder)===-1) return false;',
     "    if(format==='cd' && !a.cd) return false;",
@@ -11633,8 +11228,6 @@ function buildOfflineHtml(list) {
     "    if(a.noteRYM) badges.push('<span class=\"badge\">RYM '+a.noteRYM+'</span>');",
     "    if(a.noteDiscogs) badges.push('<span class=\"badge\">Discogs '+a.noteDiscogs+'</span>');",
     "    if(a.price!=null) badges.push('<span class=\"badge\" style=\"color:var(--accent);border-color:var(--accent)\">'+(a.priceApprox?'≈ ':'')+'💰 '+Number(a.price).toLocaleString('fr-FR',{minimumFractionDigits:2,maximumFractionDigits:2})+' '+(a.priceCurrency==='EUR'?'€':(a.priceCurrency||''))+'</span>');",
-    "    (a.tags||[]).forEach(function(t){ badges.push('<span class=\"badge\">🏷 '+esc(t)+'</span>'); });",
-    "    if(a.target!=null) badges.push('<span class=\"badge\"'+(a.deal?' style=\"color:#ffc060;border-color:#ffc060;font-weight:600\"':'')+'>'+(a.deal?'🔥 ':'')+'cible ≤ '+Number(a.target).toLocaleString('fr-FR',{minimumFractionDigits:2,maximumFractionDigits:2})+' €</span>');",
     "    if(a.plays) badges.push('<span class=\"badge\">'+a.plays.toLocaleString('fr-FR')+' écoutes</span>');",
     "    const cls=a.kind==='discover'?' oc':a.kind==='wishlist'?' wish':'';",
     "    return '<div class=\"card'+cls+'\"><div class=\"title\">'+esc(a.album)+'</div><div class=\"sub\">'+esc(a.artist)+(a.year?' · '+esc(a.year):'')+(a.genre?' · '+esc(a.genre):'')+'</div><div class=\"badges\">'+badges.join('')+'</div></div>';",
@@ -12416,10 +12009,7 @@ async function cleanupLastfmDuplicates() {
 // prochaine consolidation par (artiste, titre). Seule une purge complète des tables AVANT resync
 // garantit un état propre, quelle que soit l'origine du résidu.
 async function resetLastfmCompletely() {
-  // v2026.12.08-01 : l'historique last.fm n'est plus rechargeable sans abonnement Pro — la purge
-  // est donc devenue définitive. Double confirmation.
-  if (!confirm('⚠️ IRRÉVERSIBLE — Ceci va effacer TOUTES les données d\'écoute (albums + morceaux), localement.\n\nDepuis le 1er décembre 2026, last.fm exige un abonnement Pro pour relire l\'historique : sans Pro, ces compteurs NE POURRONT PAS être rechargés. ListenBrainz ne recompte que les écoutes postérieures à la dernière sync.\n\nContinuer ?')) return;
-  if (!confirm('Dernière confirmation : effacer définitivement tous les compteurs d\'écoute ?')) return;
+  if (!confirm('Ceci va effacer TOUTES les données last.fm (albums + morceaux), localement, puis repartir de zéro.\n\nÀ utiliser si des écoutes restent doublées malgré une resync classique (résidu d\'un bug déjà corrigé, ou de duplication de lignes en base).\n\nAprès la purge, relance manuellement "Sync last.fm" pour tout recharger depuis l\'API — ça peut prendre du temps selon la taille de ton historique.\n\nContinuer ?')) return;
   closeIntegrityModal();
   const status = document.getElementById('status-lastfm');
   if (status) { status.textContent = 'Purge complète last.fm en cours…'; status.className = 'status'; }
@@ -12427,7 +12017,7 @@ async function resetLastfmCompletely() {
     if (window._sb) {
       await window._sb.from('lastfm_data').delete().neq('artist', '___never___');
       await window._sb.from('lastfm_tracks').delete().neq('artist', '___never___');
-      await window._sb.from('meta').delete().in('key', ['lastfm_sync_ts', 'lb_sync_ts', 'lb_tracks_counted_ts']);
+      await window._sb.from('meta').delete().in('key', ['lastfm_sync_ts', 'lb_sync_ts']);
     }
     lastfmData = [];
     _lastfmCounts = {};
@@ -12435,14 +12025,13 @@ async function resetLastfmCompletely() {
     albums.forEach(a => { a.plays = 0; });
     localStorage.removeItem(LASTFM_SYNC_KEY);
     localStorage.removeItem(LB_SYNC_KEY);
-    localStorage.removeItem(LB_TRACKS_COUNTED_KEY);
     clearLastfmCheckpoint();
     localStorage.removeItem('lb_checkpoint');
     invalidateCache();
     renderAlbums();
     updateNavBadges();
     saveToStorage();
-    if (status) { status.textContent = '✓ Purgé — rechargement complet possible uniquement avec une clé last.fm Pro.'; status.className = 'status ok'; }
+    if (status) { status.textContent = '✓ Purgé — clique "Sync last.fm" pour tout recharger depuis zéro.'; status.className = 'status ok'; }
     toast('✓ last.fm entièrement purgé — relance "Sync last.fm" pour repartir de zéro');
   } catch(e) {
     if (status) { status.textContent = 'Erreur purge : ' + (e.message || e); status.className = 'status err'; }
@@ -12487,23 +12076,22 @@ async function initApp() {
     // Config par défaut intégrée : lancer la synchro auto silencieusement (via autoSyncLastfm)
     setTimeout(() => autoSyncLastfm(), 2000);
   }
-  // Restaurer l'utilisateur ListenBrainz (v2026.12.08-01)
-  try {
-    const lbu = localStorage.getItem(LB_USER_KEY);
-    const lbEl = document.getElementById('lb-user');
-    if (lbu && lbEl) lbEl.value = lbu;
-  } catch(e) {}
   // Vérifier si un checkpoint last.fm existe
   const cp = loadLastfmCheckpoint();
   if (cp) {
     const status = document.getElementById('status-lastfm');
     const btnMore = document.getElementById('btn-lastfm-more');
-    // v2026.12.08-01 : une sync complète last.fm interrompue ne peut plus être reprise (Pro requis)
     if (status) {
-      status.textContent = `⏸ Une ancienne sync complète last.fm s'était arrêtée page ${cp.page}/${cp.totalPages} — reprise impossible sans abonnement last.fm Pro.`;
-      status.className = 'status';
+      status.textContent = `⏸ Chargement interrompu à la page ${cp.page}/${cp.totalPages} — ${cp.counts?.length || 0} albums — cliquez Reprendre`;
+      status.className = 'status ok';
     }
-    if (btnMore) btnMore.style.display = 'none';
+    if (btnMore) {
+      btnMore.textContent = '▶ Reprendre';
+      btnMore.style.display = 'inline-flex';
+      _lastfmAbort = true;
+      _lastfmTotalPages = cp.totalPages;
+      _lastfmCurrentPage = cp.page;
+    }
   }
   // Afficher date dernière sync
   updateLastSyncLabel();
@@ -12563,8 +12151,6 @@ async function initApp() {
   }
 
   const loaded = await loadLocalCollection();
-  ensurePersistentStorage();
-  if (loaded) setTimeout(maybeRemindBackup, 4000);
   if (!loaded) {
     // IndexedDB vide. Deux cas possibles :
     // (a) tout premier lancement / navigateur jamais migré → démo + écran de config.
@@ -14141,14 +13727,16 @@ function renderListeningEvolution() {
     if (meta) meta.textContent = '';
     return;
   }
-  // v2026.10.24-04 : vraie courbe SVG + moyenne mobile 3 mois (au lieu de barres CSS)
-  const vals = listeningEvolution.map(d => d.plays);
-  const series = [
-    { name: 'Écoutes / mois', values: vals, area: true },
-    { name: 'Moyenne mobile 3 mois', values: movingAverage(vals, 3), dashed: true, color: 'var(--text2)' },
-  ];
-  wrap.innerHTML = svgLineChart({ series, labels: listeningEvolution.map(d => _monthShort(d.month)),
-    tip: (sr, i, v) => `${listeningEvolution[i].month} : ${Math.round(v).toLocaleString('fr-FR')} écoutes` }) + chartLegend(series);
+  const max = Math.max(...listeningEvolution.map(d => d.plays), 1);
+  wrap.innerHTML = `<div style="display:flex;align-items:flex-end;gap:3px;height:110px">` +
+    listeningEvolution.map(d => `
+      <div style="flex:1;display:flex;align-items:flex-end;height:100%" title="${d.month} : ${d.plays.toLocaleString('fr-FR')} écoutes">
+        <div style="width:100%;background:var(--accent);border-radius:2px 2px 0 0;height:${Math.max(2, d.plays / max * 100).toFixed(1)}%"></div>
+      </div>`).join('') +
+    `</div>
+    <div style="display:flex;justify-content:space-between;font-size:10px;color:var(--text3);margin-top:4px">
+      <span>${listeningEvolution[0]?.month || ''}</span><span>${listeningEvolution[listeningEvolution.length - 1]?.month || ''}</span>
+    </div>`;
   if (meta) meta.textContent = _listeningEvolutionComputedAt ? `Calculé ${formatProvenanceAge(_listeningEvolutionComputedAt)}` : '';
 }
 
@@ -14261,15 +13849,7 @@ function renderGenreEvolution() {
 
   if (meta) meta.textContent = `${olderMonths.size} mois plus anciens vs ${recentMonths.size} mois récents`;
   const max = Math.max(...rows.map(r => Math.max(r.older, r.recent)), 1);
-  // v2026.10.24-04 : courbes mensuelles des 6 genres les plus écoutés sur la période, au-dessus
-  // de la comparaison « avant / récent » existante.
-  const totals = {};
-  genreEvolution.forEach(d => Object.entries(d.genres).forEach(([g, v]) => { totals[g] = (totals[g] || 0) + v; }));
-  const topGenres = Object.entries(totals).sort((a, b) => b[1] - a[1]).slice(0, 6).map(e => e[0]);
-  const gSeries = topGenres.map(g => ({ name: g, values: genreEvolution.map(d => d.genres[g] || 0) }));
-  const chart = topGenres.length ? svgLineChart({ series: gSeries, labels: months.map(_monthShort), height: 190 }) + chartLegend(gSeries)
-    + '<div style="border-top:1px solid var(--border);margin:12px 0 10px"></div>' : '';
-  el.innerHTML = chart + rows.map(r => {
+  el.innerHTML = rows.map(r => {
     const arrow = r.delta > 0 ? '▲' : r.delta < 0 ? '▼' : '·';
     const color = r.delta > 0 ? 'var(--accent)' : r.delta < 0 ? 'var(--text3)' : 'var(--text3)';
     return `<div style="margin-bottom:8px">
@@ -14510,7 +14090,7 @@ let ratingQueueTracks = [];
 // file et n'y entre toujours pas (Session notation ne note que des éléments POSSÉDÉS).
 function buildRatingQueue() {
   return shuffleArray(
-    ownedAlbumsForCovers().filter(a => !a.note && rsAlbumMatchesFilters(a)).map(a => a.id)
+    ownedAlbumsForCovers().filter(a => !a.note).map(a => a.id)
   );
 }
 
@@ -14724,14 +14304,16 @@ function renderMarketValueHistory() {
     return;
   }
   const fmtMoney = (v, currency) => v.toLocaleString('fr-FR', { minimumFractionDigits: 0, maximumFractionDigits: 0 }) + ' ' + (currency === 'EUR' ? '€' : currency);
-  // v2026.10.24-04 : courbe SVG (valeur) — le nombre de CD estimés est rappelé dans l'infobulle,
-  // une hausse pouvant venir de nouveaux CD estimés plutôt que d'une vraie hausse de cote.
-  el.innerHTML = svgLineChart({
-    series: [{ name: 'Valeur estimée', values: marketValueHistory.map(p => p.total), area: true }],
-    labels: marketValueHistory.map(p => _monthShort(p.month)),
-    fmtY: v => v.toLocaleString('fr-FR', { maximumFractionDigits: 0 }) + ' €',
-    tip: (sr, i) => `${marketValueHistory[i].month} : ${fmtMoney(marketValueHistory[i].total, marketValueHistory[i].currency)} (${marketValueHistory[i].count} CD estimés)`,
-  });
+  const max = Math.max(...marketValueHistory.map(p => p.total), 1);
+  el.innerHTML = `<div style="display:flex;align-items:flex-end;gap:4px;height:110px">` +
+    marketValueHistory.map(p => `
+      <div style="flex:1;display:flex;align-items:flex-end;height:100%" title="${p.month} : ${fmtMoney(p.total, p.currency)} (${p.count} CD estimés)">
+        <div style="width:100%;background:var(--accent);border-radius:2px 2px 0 0;height:${Math.max(2, p.total / max * 100).toFixed(1)}%"></div>
+      </div>`).join('') +
+    `</div>
+    <div style="display:flex;justify-content:space-between;font-size:10px;color:var(--text3);margin-top:4px">
+      <span>${marketValueHistory[0].month}</span><span>${marketValueHistory[marketValueHistory.length - 1].month}</span>
+    </div>`;
 }
 
 async function fetchAllMarketplaceStats() {
@@ -14855,8 +14437,7 @@ async function fetchWishlistMarketplaceEstimates() {
   saveToStorage();
   if (status) status.textContent = `Terminé — ${matched}/${targets.length} prix trouvé(s)${errors ? `, ${errors} erreur(s)` : ''}.`;
   if (btn) btn.disabled = false;
-  const nd = wishDealsCount();
-  toast(`Estimation wishlist : ${matched}/${targets.length} prix trouvés (approximatif — pressage non garanti)${nd ? ` · 🔥 ${nd} bon${nd > 1 ? 's' : ''} plan${nd > 1 ? 's' : ''} sous ton prix cible` : ''}`);
+  toast(`Estimation wishlist : ${matched}/${targets.length} prix trouvés (approximatif — pressage non garanti)`);
 }
 
 // ===================== SCROBBLES RÉCENTS (Session notation) =====================
@@ -15125,7 +14706,6 @@ function renderRatingSession() {
     if (emptyEl0) emptyEl0.style.display = 'none';
     if (cardEl0) cardEl0.style.display = 'none';
     if (scrobblesWrapEl) scrobblesWrapEl.style.display = 'block';
-    renderRsFiltersBar();
     if (!_scrobblesRaw.length && !_scrobblesLoading) loadRecentScrobbles(true);
     else renderScrobblesList();
     return;
@@ -15136,9 +14716,8 @@ function renderRatingSession() {
   // Retirer des files les entrées notées/supprimées entretemps ailleurs dans l'app
   ratingQueue = ratingQueue.filter(id => {
     const a = albums.find(x => x.id === id);
-    return a && !a.note && rsAlbumMatchesFilters(a);
+    return a && !a.note;
   });
-  renderRsFiltersBar();
   ratingQueueTracks = ratingQueueTracks.filter(id => {
     const t = tracks.find(x => x.id === id);
     return t && !t.note;
@@ -15151,8 +14730,7 @@ function renderRatingSession() {
   const labelEl = document.getElementById('rs-progress-label');
   const labelWord = mode === 'tracks' ? 'morceaux notés' : 'albums notés';
   if (fillEl) fillEl.style.width = pct + '%';
-  if (labelEl) labelEl.textContent = `${ratedCount} / ${totalOwned} ${labelWord}`
-    + (mode === 'albums' && rsFiltersActive() ? ` · ${ratingQueue.length} à noter dans la sélection filtrée` : '');
+  if (labelEl) labelEl.textContent = `${ratedCount} / ${totalOwned} ${labelWord}`;
 
   const queue = mode === 'tracks' ? ratingQueueTracks : ratingQueue;
   const emptyEl = document.getElementById('rs-empty');
@@ -15161,8 +14739,7 @@ function renderRatingSession() {
     if (emptyEl) {
       emptyEl.style.display = 'block';
       const msg = emptyEl.querySelector('div:last-child');
-      if (msg) msg.textContent = mode === 'tracks' ? 'Tous les morceaux isolés sont notés !'
-        : rsFiltersActive() ? 'Aucun album non noté pour ces filtres.' : 'Tous les albums possédés sont notés !';
+      if (msg) msg.textContent = mode === 'tracks' ? 'Tous les morceaux isolés sont notés !' : 'Tous les albums possédés sont notés !';
     }
     if (cardEl) cardEl.style.display = 'none';
     return;
@@ -15188,9 +14765,6 @@ function renderRatingSession() {
     document.getElementById('rs-plays').textContent = plays ? `${plays} écoute(s) last.fm` : 'Pas d’écoutes last.fm connues';
     if (sugEl) { sugEl.style.display = 'none'; sugEl.innerHTML = ''; }
     if (tracklistWrapEl) tracklistWrapEl.style.display = 'none';
-    rsRenderFolderInfo(null);
-    rsRenderTrackSuggestion(null);
-    { const sl = document.getElementById('rs-search-links'); if (sl) sl.innerHTML = searchLinksHtml(t.artist, t.title, 'track'); }
     document.getElementById('rs-stars').innerHTML = [1, 2, 3, 4, 5].map(i => `<button class="star" onclick="rsRateCurrent(${i})" title="${i}★">★</button>`).join('');
   } else {
     const a = albums.find(x => x.id === queue[0]);
@@ -15201,9 +14775,6 @@ function renderRatingSession() {
     document.getElementById('rs-artist').textContent = a.artist;
     document.getElementById('rs-meta').textContent = [a.year, a.genre].filter(Boolean).join(' · ');
     document.getElementById('rs-plays').textContent = a.plays ? `${a.plays} écoute(s) last.fm` : 'Pas d’écoutes last.fm connues';
-    rsRenderFolderInfo(a);
-    rsRenderTrackSuggestion(a);
-    { const sl = document.getElementById('rs-search-links'); if (sl) sl.innerHTML = searchLinksHtml(a.artist, a.album, 'album'); }
 
     // Suggestion RYM : point de départ affiché, jamais posée automatiquement à la place d'une note perso.
     // BUG CORRIGÉ (v2026.07.10-26) : a.id manquant ici empêchait lookupRym() de retomber sur une
@@ -15231,156 +14802,27 @@ function renderRatingSession() {
   }
 }
 
-// ── Dossier + actions contextuelles + copie (Session notation, v2026.10.23-01) ──────────────
-// Demandé par Antoine : voir dans quel dossier se trouve l'album courant, pouvoir le passer
-// « à vendre » (s'il est en Discographie) ou en wishlist (s'il est en Stock/Ok — même règle que
-// le bouton 🎯 de la Collection) sans quitter la session, et copier artiste/titre pour lancer
-// une recherche ailleurs (Discogs, RYM…). Les actions réutilisent markForSale/unmarkForSale et
-// addToWishlistFromAlbumId — aucune logique de dossier dupliquée ; rien n'est déplacé côté
-// MusicBee (seul le flag « forsale » de l'app change, comme partout ailleurs).
-const RS_FOLDER_LABELS = {
-  discographie: '🎵 Discographie', stock: '📦 Stock', ok: '✅ Ok', forsale: '💸 À vendre', album: '💾 Album'
-};
-
-function rsCurrentAlbum() {
-  if (ratingSessionMode !== 'albums') return null;
-  const id = ratingQueue[0];
-  return id ? albums.find(x => x.id === id) || null : null;
-}
-
-function rsRenderFolderInfo(a) {
-  const infoEl = document.getElementById('rs-folder-info');
-  const actEl = document.getElementById('rs-folder-actions');
-  if (!a) {
-    if (infoEl) { infoEl.style.display = 'none'; infoEl.innerHTML = ''; }
-    if (actEl) actEl.innerHTML = '';
-    return;
-  }
-  const f = a.folders || [];
-  const isDisco = f.includes('discographie') || a.primaryFolder === 'discographie';
-  const isStock = f.includes('stock') || a.primaryFolder === 'stock';
-  const isOk = !!a.okFolder || f.includes('ok');
-  const isForSale = !!a.forSale || f.includes('forsale');
-  const inWish = wishlist.some(w => normalizeKey(w.artist, w.album) === normalizeKey(a.artist, a.album));
-
-  const tags = [];
-  if (isDisco) tags.push('discographie');
-  if (isStock) tags.push('stock');
-  if (isOk) tags.push('ok');
-  if (isForSale) tags.push('forsale');
-  if (!tags.length) tags.push('album');
-  const chips = tags.map(t => `<span class="badge badge-stock">${t === 'stock' && a.added_at ? `📦 Stock · depuis ${fmtAge(ageDays(a.added_at))}` : RS_FOLDER_LABELS[t]}</span>`);
-  if (a.location) chips.push(`<span class="badge badge-stock">📍 ${esc(a.location)}</span>`);
-  if (a.tags?.length) chips.push(tagChips(a));
-  if (a.cd || a.has_cd) chips.push('<span class="badge badge-cd">💿 CD</span>');
-  if (inWish) chips.push('<span class="badge badge-stock" style="background:rgba(255,105,180,0.08);color:#ff8ecb;border-color:rgba(255,105,180,0.25)">🎯 Wishlist</span>');
-  if (infoEl) {
-    infoEl.style.display = 'flex';
-    infoEl.innerHTML = `<span style="font-size:11px;color:var(--text3)">Dossier :</span>${chips.join('')}`;
-  }
-
-  if (actEl) {
-    const btns = [];
-    if (isDisco) {
-      btns.push(isForSale
-        ? `<button class="btn btn-accent" onclick="rsToggleForSale()" title="Retirer de la vente">💸 À vendre ✓</button>`
-        : `<button class="btn" onclick="rsToggleForSale()" title="Marquer à vendre">💸 À vendre</button>`);
-    }
-    if (isStock || isOk) {
-      btns.push(inWish
-        ? `<button class="btn btn-accent" onclick="rsToggleWishlist()" title="Retirer de la wishlist">🎯 Wishlist ✓</button>`
-        : `<button class="btn" onclick="rsToggleWishlist()" title="Ajouter à la wishlist">🎯 Wishlist</button>`);
-    }
-    actEl.innerHTML = btns.join('');
-  }
-}
-
-function rsToggleForSale() {
-  const a = rsCurrentAlbum();
-  if (!a) return;
-  if (a.forSale || (a.folders || []).includes('forsale')) {
-    unmarkForSale(sid(a.id));
-  } else {
-    markForSale(sid(a.id));
-  }
-  rsRenderFolderInfo(a);
-}
-
-function rsToggleWishlist() {
-  const a = rsCurrentAlbum();
-  if (!a) return;
-  const key = normalizeKey(a.artist, a.album);
-  if (wishlist.some(w => normalizeKey(w.artist, w.album) === key)) {
-    const removed = wishlist.filter(w => normalizeKey(w.artist, w.album) === key);
-    wishlist = wishlist.filter(w => normalizeKey(w.artist, w.album) !== key);
-    updateNavBadges();
-    saveToStorage();
-    toastUndo(`Retiré de la wishlist : ${a.artist} — ${a.album}`, () => {
-      wishlist.push(...removed); saveToStorage(); refreshVisibleViews();
-    });
-  } else {
-    addToWishlistFromAlbumId(sid(a.id));
-  }
-  rsRenderFolderInfo(a);
-}
-
-// Copie le texte d'un champ (titre ou artiste) dans le presse-papiers. navigator.clipboard exige
-// un contexte sécurisé (OK sur GitHub Pages en https) ; repli execCommand pour les autres cas.
-function rsCopyField(elId) {
-  const text = (document.getElementById(elId)?.textContent || '').trim();
-  if (!text) return;
-  const done = () => toast(`Copié : ${text}`);
-  const fallback = () => {
-    try {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.setAttribute('readonly', '');
-      ta.style.position = 'fixed'; ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      const ok = document.execCommand('copy');
-      document.body.removeChild(ta);
-      ok ? done() : toast('Copie impossible dans ce navigateur', 'error');
-    } catch (e) { toast('Copie impossible dans ce navigateur', 'error'); }
-  };
-  if (navigator.clipboard && window.isSecureContext) {
-    navigator.clipboard.writeText(text).then(done, fallback);
-  } else {
-    fallback();
-  }
-}
-
 function rsRateCurrent(note) {
   if (ratingSessionMode === 'tracks') {
     const id = ratingQueueTracks[0];
     if (!id) return;
     const t = tracks.find(x => x.id === id);
     if (!t) return;
-    const snap = noteUndoSnapshot(t);
     t.note = note;
     queueNoteToReport('track', t, note);
     saveToStorage();
     ratingQueueTracks.shift();
-    toastUndo(`${t.title} noté ${note}★`, () => {
-      restoreNoteSnapshot(snap);
-      ratingQueueTracks = ratingQueueTracks.filter(x => x !== id); ratingQueueTracks.unshift(id);
-      renderRatingSession(); updateNavBadges();
-    });
+    toast(`${t.title} noté ${note}★`);
   } else {
     const id = ratingQueue[0];
     if (!id) return;
     const a = albums.find(x => x.id === id);
     if (!a) return;
-    const snap = noteUndoSnapshot(a);
     a.note = note;
     queueNoteToReport('album', a, note);
     saveToStorage();
     ratingQueue.shift();
-    toastUndo(`${a.album} noté ${note}★`, () => {
-      restoreNoteSnapshot(snap);
-      ratingQueue = ratingQueue.filter(x => x !== id); ratingQueue.unshift(id);
-      renderRatingSession(); updateNavBadges();
-    });
+    toast(`${a.album} noté ${note}★`);
   }
   renderRatingSession();
 }
@@ -15718,10 +15160,6 @@ function _applyAlbumTrackRating(albumId, title, newVal) {
   // album, et panneau embarqué dans la Session notation) — chacun est un no-op si absent du DOM.
   renderAlbumTracklistPanel(albumId, 'modal-tracklist-list');
   renderAlbumTracklistPanel(albumId, 'rs-album-tracklist-list');
-  if (document.getElementById('sec-ratesession')?.classList.contains('active')) {
-    const cur = rsCurrentAlbum();
-    if (cur && String(cur.id) === String(albumId)) rsRenderTrackSuggestion(cur);
-  }
 }
 
 function rateAlbumTrack(albumId, title, value) {
@@ -16349,8 +15787,6 @@ function renderAuditDiscogCompletion() {
 function renderAudit() {
   renderAuditMbScores();
   renderAuditRymDivergence();
-  renderAuditNotePlays();
-  renderAuditHalfListened();
   renderAuditSourceDivergences();
   renderAuditDiscogCompletion();
   const cmpBtn = document.getElementById('audit-cmp-scan-btn');
@@ -16993,2464 +16429,6 @@ function renderArtistView() {
 
   el.innerHTML = header + about + filters + `<div class="card">${listHeader}${list}</div>`;
 }
-
-// ===================== LIENS DE RECHERCHE DIRECTS (v2026.10.24-01) =====================
-// Demandé par Antoine (suite du bouton 📋 copie de la Session notation) : un clic ouvre une
-// recherche préremplie artiste + album/titre sur Discogs, RYM, Bandcamp ou MusicBrainz, au
-// lieu de copier / ouvrir le site / coller. Simples URL de recherche publiques, aucun appel
-// API — rien n'est persisté. 2 formes : un bouton 🔎 qui ouvre un petit menu flottant
-// (lignes de tableau, déjà chargées en boutons) et une rangée de liens inline (Session
-// notation, fiche album) là où la place le permet.
-const SEARCH_SITES = [
-  { key: 'discogs', label: 'Discogs', icon: '💿',
-    url: (ar, t, kind) => `https://www.discogs.com/search/?q=${encodeURIComponent((ar + ' ' + t).trim())}&type=${kind === 'artist' ? 'artist' : 'all'}` },
-  { key: 'rym', label: 'RYM', icon: '⭐',
-    url: (ar, t, kind) => `https://rateyourmusic.com/search?searchterm=${encodeURIComponent((ar + ' ' + t).trim())}&searchtype=${kind === 'artist' ? 'a' : kind === 'track' ? 'z' : 'l'}` },
-  { key: 'bandcamp', label: 'Bandcamp', icon: '🎪',
-    url: (ar, t, kind) => `https://bandcamp.com/search?q=${encodeURIComponent((ar + ' ' + t).trim())}&item_type=${kind === 'artist' ? 'b' : kind === 'track' ? 't' : 'a'}` },
-  { key: 'musicbrainz', label: 'MusicBrainz', icon: '🧠',
-    url: (ar, t, kind) => kind === 'artist'
-      ? `https://musicbrainz.org/search?query=${encodeURIComponent(ar)}&type=artist&method=indexed`
-      : kind === 'track'
-        ? `https://musicbrainz.org/search?query=${encodeURIComponent(`recording:"${t}" AND artist:"${ar}"`)}&type=recording&method=advanced`
-        : `https://musicbrainz.org/search?query=${encodeURIComponent(`releasegroup:"${t}" AND artist:"${ar}"`)}&type=release_group&method=advanced` },
-];
-
-function searchSiteUrl(siteKey, artist, title, kind) {
-  const site = SEARCH_SITES.find(s => s.key === siteKey);
-  return site ? site.url(cleanDiscogsArtist(artist || ''), title || '', kind || 'album') : '#';
-}
-
-// Rangée de liens inline (petits boutons) — kind : 'album' (défaut) | 'track' | 'artist'
-function searchLinksHtml(artist, title, kind) {
-  return `<span class="search-links" style="display:inline-flex;gap:4px;flex-wrap:wrap">${SEARCH_SITES.map(s =>
-    `<a class="btn btn-xs" href="${escAttr(searchSiteUrl(s.key, artist, title, kind))}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Chercher sur ${s.label}">${s.icon} ${s.label}</a>`
-  ).join('')}</span>`;
-}
-
-// Bouton 🔎 compact pour les lignes de tableau → menu flottant (un seul menu à la fois)
-function searchMenuBtn(artist, title, kind) {
-  return `<button class="btn btn-sm" onclick="event.stopPropagation();openSearchMenu(event,'${sid(artist || '')}','${sid(title || '')}','${kind || 'album'}')" title="Chercher sur Discogs / RYM / Bandcamp / MusicBrainz">🔎</button>`;
-}
-
-function openSearchMenu(ev, artistSid, titleSid, kind) {
-  closeSearchMenu();
-  const artist = unsid(artistSid), title = unsid(titleSid);
-  const menu = document.createElement('div');
-  menu.id = 'search-menu';
-  menu.style.cssText = 'position:fixed;z-index:3000;background:var(--bg2);border:1px solid var(--border2);border-radius:var(--radius);padding:6px;display:flex;flex-direction:column;gap:2px;box-shadow:0 6px 24px rgba(0,0,0,0.5);min-width:170px';
-  menu.innerHTML = `<div style="font-size:10px;color:var(--text3);padding:2px 6px 4px;font-family:var(--mono);max-width:220px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(artist)}${title ? ' — ' + esc(title) : ''}</div>` +
-    SEARCH_SITES.map(s => `<a href="${escAttr(searchSiteUrl(s.key, artist, title, kind))}" target="_blank" rel="noopener" onclick="closeSearchMenu()" style="color:var(--text);text-decoration:none;font-size:13px;padding:5px 8px;border-radius:4px" onmouseover="this.style.background='var(--bg4)'" onmouseout="this.style.background='transparent'">${s.icon} ${s.label}</a>`).join('') +
-    `<a href="#" onclick="event.preventDefault();closeSearchMenu();copyTextToClipboard(unsid('${sid((artist + ' ' + title).trim())}'))" style="color:var(--text2);text-decoration:none;font-size:12px;padding:5px 8px;border-top:1px solid var(--border);margin-top:2px">📋 Copier « artiste titre »</a>`;
-  document.body.appendChild(menu);
-  const r = (ev.currentTarget || ev.target).getBoundingClientRect();
-  const mw = menu.offsetWidth, mh = menu.offsetHeight;
-  let left = r.right - mw, top = r.bottom + 4;
-  if (left < 8) left = 8;
-  if (top + mh > window.innerHeight - 8) top = Math.max(8, r.top - mh - 4);
-  menu.style.left = left + 'px';
-  menu.style.top = top + 'px';
-  setTimeout(() => document.addEventListener('click', _searchMenuOutside, { once: true }), 0);
-}
-function _searchMenuOutside(e) {
-  const m = document.getElementById('search-menu');
-  if (m && m.contains(e.target)) { document.addEventListener('click', _searchMenuOutside, { once: true }); return; }
-  closeSearchMenu();
-}
-function closeSearchMenu() { document.getElementById('search-menu')?.remove(); }
-document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSearchMenu(); });
-document.addEventListener('scroll', closeSearchMenu, true);
-
-// Copie générique (même logique que rsCopyField, réutilisable partout)
-function copyTextToClipboard(text, label) {
-  text = (text || '').trim();
-  if (!text) return;
-  const done = () => toast(`Copié : ${label || text}`);
-  const fallback = () => {
-    try {
-      const ta = document.createElement('textarea');
-      ta.value = text; ta.setAttribute('readonly', '');
-      ta.style.position = 'fixed'; ta.style.opacity = '0';
-      document.body.appendChild(ta); ta.select();
-      const ok = document.execCommand('copy');
-      document.body.removeChild(ta);
-      ok ? done() : toast('Copie impossible dans ce navigateur', 'error');
-    } catch (e) { toast('Copie impossible dans ce navigateur', 'error'); }
-  };
-  if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done, fallback);
-  else fallback();
-}
-
-// ===================== SESSION NOTATION — FILTRES (v2026.10.24-01) =====================
-// La file albums n'était filtrable d'aucune façon (aléatoire sur toute la collection non
-// notée). Filtres appliqués à la construction de la file ET au rendu (une note posée ailleurs
-// ou un changement de dossier sort l'album de la file au prochain affichage). Mémorisés en
-// localStorage (préférence d'affichage locale, comme les préréglages de filtres).
-const RS_FILTERS_LS_KEY = 'terant_rs_filters_v1';
-let rsFilters = { folder: '', genre: '', artist: '', minPlays: 0, rymOnly: false };
-try { const saved = JSON.parse(localStorage.getItem(RS_FILTERS_LS_KEY) || 'null'); if (saved) rsFilters = { ...rsFilters, ...saved }; } catch (e) {}
-
-function albumInFolder(a, folder) {
-  const f = a.folders || [];
-  if (folder === 'discographie') return f.includes('discographie') || a.primaryFolder === 'discographie';
-  if (folder === 'stock')        return f.includes('stock') || a.primaryFolder === 'stock';
-  if (folder === 'ok')           return !!a.okFolder || f.includes('ok');
-  if (folder === 'forsale')      return !!a.forSale || f.includes('forsale');
-  if (folder === 'cd')           return !!(a.cd || a.has_cd);
-  return true;
-}
-
-function rsAlbumMatchesFilters(a) {
-  const F = rsFilters;
-  if (F.folder && !albumInFolder(a, F.folder)) return false;
-  if (F.genre && !(a.genre || '').toLowerCase().includes(F.genre.toLowerCase())) return false;
-  if (F.artist && !(a.artist || '').toLowerCase().includes(F.artist.toLowerCase())) return false;
-  if (F.minPlays && (a.plays || 0) < F.minPlays) return false;
-  if (F.rymOnly) {
-    const r = lookupRym(a.artist, a.album, a.id) || lookupRym(cleanDiscogsArtist(a.artist), a.album, a.id);
-    if (!r?.rating) return false;
-  }
-  return true;
-}
-
-function rsFiltersActive() {
-  const F = rsFilters;
-  return !!(F.folder || F.genre || F.artist || F.minPlays || F.rymOnly);
-}
-
-function renderRsFiltersBar() {
-  const bar = document.getElementById('rs-filters');
-  if (!bar) return;
-  bar.style.display = ratingSessionMode === 'albums' ? 'flex' : 'none';
-  if (ratingSessionMode !== 'albums') return;
-  const genreSel = document.getElementById('rs-filter-genre');
-  if (genreSel) {
-    const genres = [...new Set(ownedAlbumsForCovers().filter(a => !a.note).map(a => a.genre).filter(Boolean))].sort((x, y) => x.localeCompare(y, 'fr'));
-    genreSel.innerHTML = '<option value="">Tous genres</option>' + genres.map(g => `<option value="${escAttr(g)}">${esc(g)}</option>`).join('');
-    genreSel.value = genres.includes(rsFilters.genre) ? rsFilters.genre : '';
-  }
-  const set = (id, v) => { const el = document.getElementById(id); if (el) { if (el.type === 'checkbox') el.checked = !!v; else el.value = v || ''; } };
-  set('rs-filter-folder', rsFilters.folder);
-  set('rs-filter-artist', rsFilters.artist);
-  set('rs-filter-minplays', rsFilters.minPlays || '');
-  set('rs-filter-rym', rsFilters.rymOnly);
-}
-
-function onRsFiltersChange() {
-  const v = id => document.getElementById(id);
-  rsFilters = {
-    folder: v('rs-filter-folder')?.value || '',
-    genre: v('rs-filter-genre')?.value || '',
-    artist: (v('rs-filter-artist')?.value || '').trim(),
-    minPlays: parseInt(v('rs-filter-minplays')?.value || '0', 10) || 0,
-    rymOnly: !!v('rs-filter-rym')?.checked,
-  };
-  try { localStorage.setItem(RS_FILTERS_LS_KEY, JSON.stringify(rsFilters)); } catch (e) {}
-  ratingQueue = buildRatingQueue();
-  renderRatingSession();
-}
-const onRsFiltersChangeDebounced = debounce(onRsFiltersChange, 250);
-
-function resetRsFilters() {
-  rsFilters = { folder: '', genre: '', artist: '', minPlays: 0, rymOnly: false };
-  try { localStorage.removeItem(RS_FILTERS_LS_KEY); } catch (e) {}
-  renderRsFiltersBar();
-  ratingQueue = buildRatingQueue();
-  renderRatingSession();
-}
-
-// ===================== SUIVI DES VENTES (v2026.10.24-01) =====================
-// Avant : le ✓ de l'onglet Vendre retirait simplement le flag « à vendre », sans aucune trace
-// du prix ni de la date. Désormais « 💰 Vendu » ouvre une petite modale (prix, date, canal,
-// note), écrit une entrée dans salesLog puis retire le flag. Le journal vit à part de la fiche
-// album : celle-ci disparaîtra au prochain réimport Discogs une fois le CD retiré de la
-// collection Discogs (principe « ajouts/suppressions uniquement via les imports » inchangé),
-// alors que la vente, elle, doit rester consultable.
-let _saleTargetId = null;
-let _forSaleTab = 'list'; // 'list' | 'history'
-const SALE_CHANNELS = ['Discogs', 'Leboncoin', 'Vinted', 'eBay', 'Disquaire', 'Main propre', 'Autre'];
-
-function setForSaleTab(tab) {
-  _forSaleTab = tab;
-  ['list', 'history'].forEach(t => {
-    document.getElementById('forsale-tab-btn-' + t)?.classList.toggle('active', t === tab);
-    const pane = document.getElementById('forsale-pane-' + t);
-    if (pane) pane.style.display = t === tab ? 'block' : 'none';
-  });
-  if (tab === 'history') renderSalesHistory(); else renderForSale();
-}
-
-function openSaleModal(idSid) {
-  const realId = unsid(idSid);
-  const a = albums.find(x => x.id === realId || x.id === String(realId));
-  if (!a) return;
-  _saleTargetId = a.id;
-  document.getElementById('sale-album-label').textContent = `${a.artist} — ${a.album}${a.year ? ' (' + a.year + ')' : ''}`;
-  const est = a.marketplace_price != null ? `Estimation Discogs (prix le plus bas) : ${Number(a.marketplace_price).toFixed(2)} ${a.marketplace_currency || 'EUR'}` : 'Pas d’estimation Discogs connue';
-  document.getElementById('sale-estimate').textContent = est;
-  document.getElementById('sale-price').value = a.marketplace_price != null ? Number(a.marketplace_price).toFixed(2) : '';
-  document.getElementById('sale-date').value = new Date().toISOString().slice(0, 10);
-  const ch = document.getElementById('sale-channel');
-  let last = '';
-  try { last = localStorage.getItem('terant_last_sale_channel') || ''; } catch (e) {}
-  ch.innerHTML = SALE_CHANNELS.map(c => `<option ${c === last ? 'selected' : ''}>${c}</option>`).join('');
-  document.getElementById('sale-notes').value = '';
-  const cw = document.getElementById('sale-condition-wrap');
-  if (cw) cw.innerHTML = `<div class="form-row"><label>État disque</label>${conditionSelectHtml('sale-cond-media', a.condition?.media)}</div>
-    <div class="form-row"><label>État pochette</label>${conditionSelectHtml('sale-cond-sleeve', a.condition?.sleeve)}</div>`;
-  document.getElementById('modal-sale').classList.add('open');
-  setTimeout(() => document.getElementById('sale-price')?.select(), 50);
-}
-function closeSaleModal() { document.getElementById('modal-sale').classList.remove('open'); _saleTargetId = null; }
-
-function confirmSale() {
-  const a = albums.find(x => x.id === _saleTargetId);
-  if (!a) { closeSaleModal(); return; }
-  const raw = (document.getElementById('sale-price').value || '').trim().replace(',', '.');
-  const price = parseFloat(raw);
-  if (raw === '' || isNaN(price) || price < 0) { toast('Prix de vente invalide', 'warn'); return; }
-  const channel = document.getElementById('sale-channel').value || '';
-  try { localStorage.setItem('terant_last_sale_channel', channel); } catch (e) {}
-  const saleId = 'sale_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-  salesLog.push({
-    id: saleId,
-    albumId: a.id, artist: a.artist, album: a.album, year: a.year || '',
-    label: a.label || '', catno: a.catno || '', discogsId: a.discogsId || '',
-    price: Math.round(price * 100) / 100, currency: 'EUR',
-    soldAt: document.getElementById('sale-date').value || new Date().toISOString().slice(0, 10),
-    channel, notes: (document.getElementById('sale-notes').value || '').trim(),
-    estimate: a.marketplace_price ?? null, estimateCurrency: a.marketplace_currency || null,
-    cover_url: a.cover_url || null,
-    condition: (() => {
-      const media = document.getElementById('sale-cond-media')?.value || '';
-      const sleeve = document.getElementById('sale-cond-sleeve')?.value || '';
-      return media || sleeve ? { media: media || undefined, sleeve: sleeve || undefined } : undefined;
-    })(),
-  });
-  { const last = salesLog[salesLog.length - 1]; if (last.condition) a.condition = { ...last.condition }; }
-  // Retire le flag « à vendre » (même mutation que unmarkForSale, qui sauvegarde et rafraîchit)
-  unmarkForSale(sid(a.id), { silent: true });
-  closeSaleModal();
-  toastUndo(`Vente enregistrée : ${a.artist} — ${a.album} (${price.toFixed(2)} €)`, () => {
-    salesLog = salesLog.filter(x => x.id !== saleId);
-    markForSale(sid(a.id), { silent: true });
-    if (_forSaleTab === 'history') renderSalesHistory();
-    renderSalesSummary();
-  });
-  if (_forSaleTab === 'history') renderSalesHistory();
-  renderSalesSummary();
-}
-
-function deleteSale(id) {
-  const s = salesLog.find(x => x.id === id);
-  if (!s) return;
-  if (!confirm(`Supprimer la vente « ${s.artist} — ${s.album} » du journal ?\n\n(Ne remet pas l'album en vente — il suffit de le re-marquer 💸 si besoin.)`)) return;
-  salesLog = salesLog.filter(x => x.id !== id);
-  saveToStorage();
-  renderSalesHistory();
-  renderSalesSummary();
-}
-
-function salesYearsAvailable() {
-  return [...new Set(salesLog.map(s => (s.soldAt || '').slice(0, 4)).filter(Boolean))].sort().reverse();
-}
-
-function renderSalesSummary() {
-  const el = document.getElementById('sales-summary');
-  if (!el) return;
-  const total = salesLog.reduce((t, s) => t + (s.price || 0), 0);
-  const withEst = salesLog.filter(s => s.estimate != null);
-  const diff = withEst.reduce((t, s) => t + (s.price - s.estimate), 0);
-  const forSaleNow = albums.filter(a => a.forSale);
-  const stock = forSaleNow.reduce((t, a) => t + (a.marketplace_price != null ? Number(a.marketplace_price) : 0), 0);
-  const card = (val, label, color) => `<div class="stat-card"><div class="stat-val" style="font-size:20px;${color ? 'color:' + color : ''}">${val}</div><div class="stat-label">${label}</div></div>`;
-  el.innerHTML =
-    card(salesLog.length, 'Ventes enregistrées') +
-    card(total.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' }), 'Total encaissé', 'var(--accent)') +
-    card(withEst.length ? (diff >= 0 ? '+' : '') + diff.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' }) : '–', `Écart vs estimation Discogs${withEst.length ? ` (${withEst.length} vente${withEst.length > 1 ? 's' : ''})` : ''}`, diff >= 0 ? 'var(--accent)' : 'var(--red)') +
-    card(forSaleNow.length, 'Encore à vendre') +
-    card(stock ? '≈ ' + stock.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' }) : '–', 'Valeur estimée restante');
-}
-
-function renderSalesHistory() {
-  renderSalesSummary();
-  const yearSel = document.getElementById('sales-filter-year');
-  if (yearSel) {
-    const cur = yearSel.value;
-    const years = salesYearsAvailable();
-    yearSel.innerHTML = '<option value="">Toutes années</option>' + years.map(y => `<option ${y === cur ? 'selected' : ''}>${y}</option>`).join('');
-  }
-  const chSel = document.getElementById('sales-filter-channel');
-  if (chSel && chSel.options.length <= 1) chSel.innerHTML = '<option value="">Tous canaux</option>' + SALE_CHANNELS.map(c => `<option>${c}</option>`).join('');
-  const yf = yearSel?.value || '';
-  const cf = chSel?.value || '';
-  const q = (document.getElementById('sales-filter-q')?.value || '').toLowerCase().trim();
-  const list = salesLog
-    .filter(s => (!yf || (s.soldAt || '').startsWith(yf)) && (!cf || s.channel === cf) && (!q || (s.artist + ' ' + s.album).toLowerCase().includes(q)))
-    .sort((a, b) => (b.soldAt || '').localeCompare(a.soldAt || ''));
-  const sub = list.reduce((t, s) => t + (s.price || 0), 0);
-  const ctr = document.getElementById('sales-counter');
-  if (ctr) ctr.textContent = `${list.length} vente${list.length > 1 ? 's' : ''} · ${sub.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' })}`;
-  const tbody = document.getElementById('sales-tbody');
-  if (!tbody) return;
-  if (!list.length) {
-    tbody.innerHTML = `<tr><td colspan="7"><div class="empty"><div class="empty-icon">💰</div>${salesLog.length ? 'Aucune vente avec ces filtres.' : 'Aucune vente enregistrée. Utilise « 💰 Vendu » dans l’onglet À vendre.'}</div></td></tr>`;
-    return;
-  }
-  tbody.innerHTML = list.map(s => {
-    const d = s.estimate != null ? s.price - s.estimate : null;
-    const diffHtml = d == null ? '<span style="color:var(--text3)">–</span>'
-      : `<span style="font-family:var(--mono);font-size:12px;color:${d >= 0 ? 'var(--accent)' : 'var(--red)'}">${d >= 0 ? '+' : ''}${d.toFixed(2)}</span>`;
-    const cover = s.cover_url ? `<img src="${escAttr(s.cover_url)}" alt="" loading="lazy" referrerpolicy="no-referrer" style="width:100%;height:100%;object-fit:cover" onerror="this.remove()">` : initials(s.artist);
-    return `<tr>
-      <td><div class="artist-cell"><div class="artist-avatar">${cover}</div><div class="artist-info"><div class="name">${esc(s.album)}</div><div class="sub">${esc(s.artist)}${s.year ? ' · ' + esc(s.year) : ''}${s.discogsId ? ` <a href="https://www.discogs.com/release/${encodeURIComponent(s.discogsId)}" target="_blank" rel="noopener" style="font-family:var(--mono);font-size:10px;color:var(--text3);text-decoration:none">#${esc(s.discogsId)}</a>` : ''}</div></div></div></td>
-      <td class="mono">${s.soldAt ? new Date(s.soldAt + 'T12:00:00').toLocaleDateString('fr-FR') : '–'}</td>
-      <td style="font-size:12px">${esc(s.channel || '–')}${s.condition ? `<div style="font-size:10px;color:var(--text3);font-family:var(--mono)">${esc([s.condition.media, s.condition.sleeve].filter(Boolean).join(' / '))}</div>` : ''}</td>
-      <td class="mono" style="color:var(--text)">${(s.price || 0).toFixed(2)} €</td>
-      <td class="mono">${s.estimate != null ? Number(s.estimate).toFixed(2) + ' ' + (s.estimateCurrency === 'EUR' || !s.estimateCurrency ? '€' : s.estimateCurrency) : '–'}</td>
-      <td>${diffHtml}</td>
-      <td style="display:flex;gap:4px;align-items:center">${s.notes ? `<span title="${escAttr(s.notes)}" style="cursor:help">📝</span>` : ''}<button class="btn btn-sm btn-danger" onclick="deleteSale('${s.id}')" title="Supprimer du journal">✕</button></td>
-    </tr>`;
-  }).join('');
-}
-
-function exportSalesCSV() {
-  const rows = [['Date', 'Artiste', 'Album', 'Année', 'Label', 'Réf.', 'Discogs ID', 'Canal', 'État disque', 'État pochette', 'Prix (€)', 'Estimation Discogs', 'Écart', 'Notes']];
-  [...salesLog].sort((a, b) => (a.soldAt || '').localeCompare(b.soldAt || '')).forEach(s => {
-    rows.push([s.soldAt, s.artist, s.album, s.year, s.label, s.catno, s.discogsId, s.channel, s.condition?.media || '', s.condition?.sleeve || '', (s.price || 0).toFixed(2),
-      s.estimate != null ? Number(s.estimate).toFixed(2) : '', s.estimate != null ? (s.price - s.estimate).toFixed(2) : '', s.notes || '']);
-  });
-  download(`ventes_${new Date().toISOString().slice(0, 10)}.csv`, '﻿' + rows.map(toCSVRow).join('\n'), 'text/csv;charset=utf-8');
-  toast(`${salesLog.length} vente(s) exportée(s) ✓`);
-}
-
-// Texte d'annonce prêt à coller (Leboncoin/Vinted/Discogs…) — construit depuis la fiche, l'état
-// du disque n'étant connu nulle part dans l'app il reste à compléter (ligne « État : » laissée).
-function buildListingText(a) {
-  const tracks = (albumTracksCache[a.id] || []).filter(t => t.source === 'discogs').length
-    ? (albumTracksCache[a.id] || []).filter(t => t.source === 'discogs')
-    : (albumTracksCache[a.id] || []).filter(t => t.source === 'musicbee');
-  const fmt = a.cd || a.has_cd ? 'CD' : 'Album';
-  const lines = [
-    `${a.artist} — ${a.album}${a.year ? ' (' + a.year + ')' : ''}`,
-    '',
-    `Format : ${fmt}`,
-  ];
-  if (a.label) lines.push(`Label : ${a.label}${a.catno ? ' — réf. ' + a.catno : ''}`);
-  if (a.genre) lines.push(`Genre : ${a.genre}`);
-  { const c = a.condition || {}; const lab = v => CONDITIONS.find(x => x.v === v)?.label || v;
-    lines.push(c.media || c.sleeve ? `État : ${[c.media ? 'disque ' + lab(c.media) : '', c.sleeve ? 'pochette ' + lab(c.sleeve) : ''].filter(Boolean).join(' · ')}` : 'État : '); }
-  if (tracks.length) {
-    lines.push('', 'Titres :');
-    tracks.slice(0, 30).forEach((t, i) => lines.push(`${t.position || (i + 1)}. ${t.title}`));
-  }
-  if (a.discogsId) lines.push('', `Discogs : https://www.discogs.com/release/${a.discogsId}`);
-  return lines.join('\n');
-}
-
-function copyListingText(idSid) {
-  const realId = unsid(idSid);
-  const a = albums.find(x => x.id === realId || x.id === String(realId));
-  if (!a) return;
-  copyTextToClipboard(buildListingText(a), 'texte d’annonce');
-}
-
-// ===================== TOPS PAR PÉRIODE (v2026.10.24-01) =====================
-// Demandé par Antoine : « comme sur last.fm, afficher les plus écoutés par semaine, mois, an…
-// avec des filtres genre, année de parution ». Deux familles de périodes :
-//  - glissantes (7 jours, 1/3/6/12 mois, tout) → user.gettop{albums,artists,tracks}&period=…
-//    (1 seul appel, limit 500) ;
-//  - civiles (mois ou année précis) → user.getweekly{album,artist,track}chart&from=&to= sur la
-//    plage complète en 1 appel ; si last.fm ne renvoie rien (plage non alignée sur ses semaines),
-//    repli automatique : somme des charts hebdo de la plage (getweeklychartlist, ~4 appels pour
-//    un mois, ~52 pour une année, pacés 250ms).
-// Les filtres genre / année de parution / possession sont calculés côté client en croisant
-// chaque entrée avec la collection (genre et année d'origine de l'album possédé, repli RYM
-// sinon) — d'où un fetch large (500) puis un filtrage local, sans rappeler last.fm. Résultats
-// mis en cache le temps de la session (clé = type + période), jamais persistés.
-const TOPS_PERIODS = [
-  { v: '7day', label: '7 derniers jours' },
-  { v: '1month', label: '30 derniers jours' },
-  { v: '3month', label: '3 derniers mois' },
-  { v: '6month', label: '6 derniers mois' },
-  { v: '12month', label: '12 derniers mois' },
-  { v: 'overall', label: 'Depuis le début' },
-  { v: 'month', label: 'Mois précis…' },
-  { v: 'year', label: 'Année précise…' },
-];
-const TOPS_FETCH_LIMIT = 500;
-const TOPS_ROW_CSS = 'display:flex;align-items:center;gap:12px;padding:8px 12px;background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);';
-let _topsCache = {};      // { cacheKey: { items, fetchedAt, source } }
-let _topsLoading = false;
-let _topsType = 'albums'; // 'albums' | 'artists' | 'tracks'
-
-function setTopsType(t) {
-  _topsType = t;
-  ['albums', 'artists', 'tracks', 'rediscover'].forEach(k => document.getElementById('tops-type-btn-' + k)?.classList.toggle('active', k === t));
-  ['tops-filter-owned', 'tops-compare-wrap', 'tops-rank-wrap'].forEach(id => { const e = document.getElementById(id); if (e) e.style.display = t === 'rediscover' ? 'none' : ''; });
-  const yr = document.getElementById('tops-year-filters');
-  if (yr) yr.style.opacity = t === 'artists' ? '0.4' : '1';
-  const ir = document.getElementById('tops-include-rym-wrap');
-  if (ir) ir.style.display = t === 'albums' ? '' : 'none';
-  loadTops();
-}
-
-function initTopsView() {
-  const ps = document.getElementById('tops-period');
-  if (ps && !ps.options.length) ps.innerHTML = TOPS_PERIODS.map(p => `<option value="${p.v}">${p.label}</option>`).join('');
-  const ys = document.getElementById('tops-cal-year');
-  if (ys && !ys.options.length) {
-    const now = new Date().getFullYear();
-    let html = '';
-    for (let y = now; y >= 2002; y--) html += `<option value="${y}">${y}</option>`;
-    ys.innerHTML = html;
-  }
-  const ms = document.getElementById('tops-cal-month');
-  if (ms && !ms.options.length) {
-    ms.innerHTML = ['janvier','février','mars','avril','mai','juin','juillet','août','septembre','octobre','novembre','décembre']
-      .map((m, i) => `<option value="${i + 1}">${m}</option>`).join('');
-    ms.value = String(new Date().getMonth() + 1);
-  }
-  const cmp = document.getElementById('tops-compare');
-  if (cmp && cmp.dataset.init !== '1') { cmp.dataset.init = '1'; try { cmp.checked = localStorage.getItem('terant_tops_compare') === '1'; } catch (e) {} }
-  const gs = document.getElementById('tops-filter-genre');
-  if (gs) {
-    const cur = gs.value;
-    const genres = genreList();
-    gs.innerHTML = '<option value="">Tous genres</option>' + genres.map(g => `<option value="${escAttr(g)}" ${g === cur ? 'selected' : ''}>${esc(g)}</option>`).join('');
-  }
-  const rk = document.getElementById('tops-sort');
-  if (rk && rk.dataset.init !== '1') {
-    rk.dataset.init = '1';
-    restoreTopsRankSettings();
-    const s = topsRankSettings();
-    const ww = document.getElementById('tops-weight-wrap'); if (ww) ww.style.display = s.sort === 'combo' ? 'inline-flex' : 'none';
-    const ns = document.getElementById('tops-note-src'); if (ns) ns.style.display = s.sort === 'plays' ? 'none' : '';
-    const wl = document.getElementById('tops-weight-label'); if (wl) wl.textContent = `Écoutes ${100 - s.weight} % · Notes ${s.weight} %`;
-  }
-  onTopsPeriodChange(true);
-}
-
-function onTopsPeriodChange(silent) {
-  const p = document.getElementById('tops-period')?.value || '7day';
-  const ys = document.getElementById('tops-cal-year');
-  const ms = document.getElementById('tops-cal-month');
-  if (ys) ys.style.display = (p === 'year' || p === 'month') ? '' : 'none';
-  if (ms) ms.style.display = p === 'month' ? '' : 'none';
-  loadTops();
-}
-
-function topsRange() {
-  const p = document.getElementById('tops-period')?.value || '7day';
-  if (p !== 'year' && p !== 'month') return { period: p, key: p, label: TOPS_PERIODS.find(x => x.v === p)?.label || p };
-  const y = parseInt(document.getElementById('tops-cal-year')?.value || new Date().getFullYear(), 10);
-  if (p === 'year') {
-    const from = Math.floor(Date.UTC(y, 0, 1) / 1000), to = Math.floor(Date.UTC(y + 1, 0, 1) / 1000) - 1;
-    return { period: 'range', from, to, key: 'y' + y, label: String(y) };
-  }
-  const m = parseInt(document.getElementById('tops-cal-month')?.value || '1', 10);
-  const from = Math.floor(Date.UTC(y, m - 1, 1) / 1000), to = Math.floor(Date.UTC(y, m, 1) / 1000) - 1;
-  const label = new Date(Date.UTC(y, m - 1, 15)).toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
-  return { period: 'range', from, to, key: `m${y}-${m}`, label };
-}
-
-async function lfmGet(params) {
-  const qs = new URLSearchParams({ ...params, user: _lastfmUser, api_key: _lastfmApiKey, format: 'json' });
-  const res = await fetch(`${LASTFM_BASE}?${qs}`);
-  if (!res.ok) throw new Error('HTTP ' + res.status);
-  const data = await res.json();
-  if (data.error) throw new Error(data.message || ('last.fm erreur ' + data.error));
-  return data;
-}
-
-// Normalise les différentes formes de réponse last.fm en { name, artist, plays, image, mbid }
-function _topsNormalize(type, raw) {
-  const arr = v => Array.isArray(v) ? v : (v ? [v] : []);
-  const img = it => { const im = arr(it.image); const best = im.find(i => i.size === 'large') || im.find(i => i.size === 'medium') || im[im.length - 1]; const u = best?.['#text'] || ''; return u.includes('2a96cbd8b46e442fc41c2b86b821562f') ? '' : u; };
-  const artistName = it => typeof it.artist === 'string' ? it.artist : (it.artist?.name || it.artist?.['#text'] || '');
-  if (type === 'artists') return arr(raw).map(it => ({ name: it.name, artist: it.name, plays: parseInt(it.playcount, 10) || 0, image: img(it), mbid: it.mbid || '' }));
-  return arr(raw).map(it => ({ name: typeof it.name === 'string' ? it.name : (it.name?.['#text'] || ''), artist: artistName(it), plays: parseInt(it.playcount, 10) || 0, image: img(it), mbid: it.mbid || '' }));
-}
-
-// ---- Source des tops (v2026.12.08-02) ----
-// last.fm exige désormais un abonnement Pro pour user.getTop* / getWeekly*Chart (« Pro Required »).
-// Nouvelle source, sans clé API :
-//  - « Depuis le début » : compteurs locaux (lastfm_data / lastfm_tracks), soit l'historique last.fm
-//    importé + les écoutes ajoutées depuis par ListenBrainz → historique complet, aucun réseau.
-//  - toute autre période : écoutes brutes ListenBrainz de la plage, agrégées ici (pagination à
-//    rebours via max_ts, 1 000 écoutes par appel, ~300 ms entre appels). Les écoutes d'une plage
-//    sont gardées le temps de la session : albums / artistes / morceaux de la même plage (vue Tops,
-//    comparaison, rétrospective) ne coûtent qu'un seul passage.
-const TOPS_ROLLING_DAYS = { '7day': 7, '1month': 30, '3month': 90, '6month': 180, '12month': 365 };
-const TOPS_LOCAL_TRACKS_MAX = 20000; // pool « depuis le début » pour les morceaux (~200k sinon)
-const _lbRangeListens = {};          // { 'from-to': [{ ts, artist, album, track }] } — session
-
-async function lbFetchListensRange(from, to, onProgress) {
-  const user = getListenBrainzUser();
-  if (!user) throw new Error('nom d’utilisateur ListenBrainz non configuré (Import / Export)');
-  const key = user + ':' + from + '-' + to;
-  if (_lbRangeListens[key]) return _lbRangeListens[key];
-  const wait = ms => new Promise(r => setTimeout(r, ms));
-  const out = [];
-  let maxTs = to + 1, pages = 0, errorStreak = 0;
-  while (true) {
-    if (pages > 0) await wait(300);
-    let res;
-    try { res = await fetch(`${LB_BASE}/user/${encodeURIComponent(user)}/listens?count=1000&max_ts=${maxTs}`); }
-    catch (e) {
-      if (++errorStreak > 5) throw new Error('ListenBrainz injoignable (réseau)');
-      await wait(3000); continue;
-    }
-    if (res.status === 429) {
-      const resetIn = parseInt(res.headers.get('X-RateLimit-Reset-In') || '10', 10) || 10;
-      await wait((resetIn + 1) * 1000); continue;
-    }
-    if (res.status === 404) throw new Error(`utilisateur ListenBrainz « ${user} » introuvable`);
-    if (!res.ok) {
-      if (++errorStreak > 5) throw new Error(`ListenBrainz HTTP ${res.status}`);
-      await wait(3000); continue;
-    }
-    errorStreak = 0;
-    const data = await res.json();
-    const listens = data.payload?.listens || [];
-    pages++;
-    if (!listens.length) break;
-    let oldest = Infinity, reachedStart = false;
-    for (const l of listens) {
-      const ts = parseInt(l.listened_at, 10) || 0;
-      if (ts < oldest) oldest = ts;
-      if (ts < from) { reachedStart = true; continue; }
-      const meta = l.track_metadata || {};
-      out.push({
-        ts,
-        artist: String(meta.artist_name  || '').trim(),
-        album:  String(meta.release_name || '').trim(),
-        track:  String(meta.track_name   || '').trim()
-      });
-    }
-    if (onProgress) onProgress(pages, out.length);
-    if (reachedStart || !isFinite(oldest) || oldest >= maxTs) break;
-    maxTs = oldest;
-  }
-  _lbRangeListens[key] = out;
-  return out;
-}
-
-function _topsAccumulate(m, k, name, artist, plays, albumName) {
-  const p = m.get(k);
-  if (p) { p.plays += plays; if (!p.albumName && albumName) p.albumName = albumName; }
-  else m.set(k, { name, artist, plays, image: '', mbid: '', ...(albumName ? { albumName } : {}) });
-}
-
-function topsAggregate(type, listens) {
-  const m = new Map();
-  listens.forEach(l => {
-    if (!l.artist) return;
-    if (type === 'albums') { if (l.album) _topsAccumulate(m, normalizeKey(l.artist, l.album), l.album, l.artist, 1); }
-    else if (type === 'tracks') { if (l.track) _topsAccumulate(m, normalizeKey(l.artist, l.track), l.track, l.artist, 1, l.album); }
-    else _topsAccumulate(m, normalizeKey(l.artist, ''), l.artist, l.artist, 1);
-  });
-  return [...m.values()].sort((a, b) => b.plays - a.plays);
-}
-
-// « Depuis le début » : compteurs locaux, consolidés par (artiste, titre) — un même morceau peut
-// exister sous plusieurs tags d'album dans lastfm_tracks.
-function topsLocalOverall(type) {
-  const m = new Map();
-  if (type === 'albums') {
-    lastfmData.forEach(d => { if (d.artist && d.album) _topsAccumulate(m, normalizeKey(d.artist, d.album), d.album, d.artist, d.plays || 0); });
-  } else if (type === 'tracks') {
-    Object.values(_lastfmTrackCounts).forEach(d => { if (d.artist && d.track) _topsAccumulate(m, normalizeKey(d.artist, d.track), d.track, d.artist, d.plays || 0, d.album); });
-  } else {
-    const src = Object.values(_lastfmTrackCounts);
-    // Les morceaux comptent aussi les scrobbles sans tag d'album → total artiste plus juste
-    if (src.length) src.forEach(d => { if (d.artist) _topsAccumulate(m, normalizeKey(d.artist, ''), d.artist, d.artist, d.plays || 0); });
-    else lastfmData.forEach(d => { if (d.artist) _topsAccumulate(m, normalizeKey(d.artist, ''), d.artist, d.artist, d.plays || 0); });
-  }
-  const items = [...m.values()].filter(it => it.plays > 0).sort((a, b) => b.plays - a.plays);
-  return type === 'tracks' ? items.slice(0, TOPS_LOCAL_TRACKS_MAX) : items;
-}
-
-async function fetchTops(type, range, onProgress) {
-  if (range.period === 'overall') return { items: topsLocalOverall(type), source: 'local' };
-  let from, to;
-  if (range.period === 'range') { from = range.from; to = range.to; }
-  else {
-    const days = TOPS_ROLLING_DAYS[range.period] || 7;
-    to = Math.floor(Date.now() / 3600000) * 3600; // arrondi à l'heure → plage partagée entre types
-    from = to - days * 86400;
-  }
-  const listens = await lbFetchListensRange(from, to, onProgress);
-  return { items: topsAggregate(type, listens), source: 'listenbrainz', listenCount: listens.length };
-}
-
-async function loadTops(force) {
-  if (_topsType === 'rediscover') return loadRediscover(force);
-  const el = document.getElementById('tops-list');
-  if (!el) return;
-  if (!getListenBrainzUser()) { el.innerHTML = '<div class="empty"><div class="empty-icon">📈</div>Renseigne ton utilisateur ListenBrainz dans Import / Export d’abord.</div>'; return; }
-  const range = topsRange();
-  const ck = _topsType + '|' + range.key;
-  if (!force && _topsCache[ck]) { if (topsCompareOn()) await ensureTopsPrev(); renderTops(); return; }
-  if (_topsLoading) return;
-  _topsLoading = true;
-  const status = document.getElementById('tops-status');
-  if (status) status.textContent = range.period === 'overall' ? 'Calcul depuis les compteurs locaux…' : 'Chargement ListenBrainz…';
-  el.innerHTML = '<div class="empty"><div class="empty-icon">⏳</div>Chargement…</div>';
-  try {
-    const res = await fetchTops(_topsType, range, (p, n) => { if (status) status.textContent = `ListenBrainz : page ${p} — ${n.toLocaleString('fr-FR')} écoutes…`; });
-    _topsCache[ck] = { ...res, fetchedAt: Date.now() };
-  } catch (e) {
-    el.innerHTML = `<div class="empty"><div class="empty-icon">⚠️</div>Erreur ListenBrainz : ${esc(e.message || String(e))}</div>`;
-    if (status) status.textContent = '';
-    _topsLoading = false;
-    return;
-  }
-  _topsLoading = false;
-  // L'utilisateur a pu changer de type/période pendant le chargement
-  if (_topsType + '|' + topsRange().key !== ck) { loadTops(); return; }
-  if (topsCompareOn()) await ensureTopsPrev();
-  renderTops();
-}
-
-// Index de croisement avec la collection (reconstruit seulement quand _cache est invalidé)
-function topsIndexes() {
-  if (_cache.topsIdx) return _cache.topsIdx;
-  const albumByKey = new Map();
-  const albumsByArtist = new Map();
-  const trackToAlbum = new Map();
-  const isolated = new Map();
-  albums.forEach(a => {
-    const albumNorm = normalizeKey('', a.album).replace('|||', '');
-    for (const av of artistVariants(a.artist)) {
-      const k = av + '|||' + albumNorm;
-      if (!albumByKey.has(k)) albumByKey.set(k, a);
-      if (!albumsByArtist.has(av)) albumsByArtist.set(av, []);
-      albumsByArtist.get(av).push(a);
-    }
-    (a.lastfmAliases || []).forEach(k => { if (!albumByKey.has(k)) albumByKey.set(k, a); });
-    (albumTracksCache[a.id] || []).forEach(t => {
-      if (!t.title) return;
-      [a.artist, t.trackArtist].filter(Boolean).forEach(ar => {
-        for (const av of artistVariants(ar)) {
-          const k = av + '|||' + normalizeKey('', t.title).replace('|||', '');
-          if (!trackToAlbum.has(k)) trackToAlbum.set(k, a);
-        }
-      });
-    });
-  });
-  tracks.forEach(t => { for (const av of artistVariants(t.artist)) isolated.set(av + '|||' + normalizeKey('', t.title).replace('|||', ''), t); });
-  albumsByArtist.forEach((list, k) => albumsByArtist.set(k, [...new Set(list)]));
-  return (_cache.topsIdx = { albumByKey, albumsByArtist, trackToAlbum, isolated });
-}
-
-function _topsLookup(map, artist, title) {
-  const tn = normalizeKey('', title).replace('|||', '');
-  for (const av of artistVariants(artist)) { const hit = map.get(av + '|||' + tn); if (hit) return hit; }
-  return null;
-}
-
-// ===================== ANNÉE DE PARUTION DES ENTRÉES NON POSSÉDÉES (v2026.12.08-03) =====================
-// Signalé par Antoine : filtre « Parution 2026 » dans Tops → seuls les albums possédés sortaient.
-// Cause : pour un album non possédé, l'année ne venait que de RYM (ses propres notes) — un album
-// tout juste sorti, écouté mais ni possédé ni noté sur RYM, n'avait donc aucune année et le
-// filtre l'écartait. Les morceaux non possédés n'avaient jamais d'année.
-// Correctif : année connue sans réseau = album possédé → RYM → wishlist → cache MusicBrainz ;
-// et, à la demande (bouton dans la liste), recherche MusicBrainz release-group (artiste + titre,
-// ~1,1 s par requête) pour les entrées encore sans année. Résultats (même négatifs, retentés après
-// 30 jours) gardés en localStorage — chaque album n'est cherché qu'une fois.
-const RELEASE_YEAR_LS = 'terant_release_year_cache';
-const TOPS_YEAR_BATCH = 150;            // requêtes MusicBrainz max par clic (~3 min)
-const RELEASE_YEAR_RETRY_MS = 30 * 86400000;
-let _releaseYearCache = null;           // { normalizeKey(artiste, album): { y: 2026 | null, t: horodatage } }
-let _yearResolveRunning = false, _yearResolveAbort = false, _yearResolveProgress = '';
-
-function releaseYearCache() {
-  if (!_releaseYearCache) {
-    try { _releaseYearCache = JSON.parse(localStorage.getItem(RELEASE_YEAR_LS) || '{}') || {}; }
-    catch (e) { _releaseYearCache = {}; }
-  }
-  return _releaseYearCache;
-}
-function saveReleaseYearCache() {
-  try { localStorage.setItem(RELEASE_YEAR_LS, JSON.stringify(releaseYearCache())); }
-  catch (e) { console.warn('Cache des années de parution non écrit :', e.message || e); }
-}
-
-// Extrait une année à 4 chiffres d'une valeur libre : « 2026 », « 2026-03-14 », « 14 March 2026 »…
-// (parseInt seul lisait « 14 March 2026 » comme 14).
-function parseYearLoose(v) {
-  const m = String(v ?? '').match(/\b(1[89]\d{2}|20\d{2})\b/);
-  return m ? parseInt(m[1], 10) : null;
-}
-
-// Année connue sans réseau : album possédé → RYM → wishlist → cache MusicBrainz
-function topsKnownYear(artist, album) {
-  if (!artist || !album) return null;
-  const a = _topsLookup(topsIndexes().albumByKey, artist, album);
-  if (a) return originalYearOf(a) || null;
-  const rym = lookupRym(artist, album) || lookupRym(cleanDiscogsArtist(artist), album);
-  const ry = parseYearLoose(rym?.year);
-  if (ry) return ry;
-  const k = normalizeKey(artist, album);
-  if (!_cache.topsWishYear) {
-    _cache.topsWishYear = new Map();
-    wishlist.forEach(w => { const y = parseYearLoose(w.year); if (y) _cache.topsWishYear.set(normalizeKey(w.artist, w.album), y); });
-  }
-  const wy = _cache.topsWishYear.get(k);
-  if (wy) return wy;
-  return releaseYearCache()[k]?.y || null;
-}
-
-// Recherche MusicBrainz d'un release-group par artiste + titre → année de 1re parution (ou null).
-// Cadence partagée (~1 req / 1,1 s) entre tous les appelants (Tops et datation RYM), pour ne
-// jamais dépasser la limite MusicBrainz même s'ils tournent en même temps.
-let _mbYearNextAt = 0;
-async function mbFindReleaseYear(artist, album) {
-  const now = Date.now();
-  const at = Math.max(now, _mbYearNextAt);
-  _mbYearNextAt = at + 1100;
-  if (at > now) await new Promise(r => setTimeout(r, at - now));
-  const clean = s => String(s || '').replace(/["\\]/g, ' ').trim();
-  const q = `releasegroup:"${clean(album)}" AND artist:"${clean(cleanDiscogsArtist(artist))}"`;
-  const url = `https://musicbrainz.org/ws/2/release-group/?query=${encodeURIComponent(q)}&fmt=json&limit=5`;
-  let res = await fetch(url);
-  if (res.status === 503 || res.status === 429) { // limite MusicBrainz : on souffle puis une seule relance
-    await new Promise(r => setTimeout(r, 5000));
-    res = await fetch(url);
-  }
-  if (!res.ok) throw new Error('MusicBrainz HTTP ' + res.status);
-  const data = await res.json();
-  const list = data['release-groups'] || [];
-  const tn = normalizeKey('', album).replace('|||', '');
-  const avs = artistVariants(artist);
-  const sameArtist = rg => {
-    const credits = rg['artist-credit'] || [];
-    const joined = credits.map(c => (c.name || c.artist?.name || '') + (c.joinphrase || '')).join('');
-    return [joined, ...credits.map(c => c.name || c.artist?.name || '')].some(n => {
-      for (const v of artistVariants(n)) if (avs.has(v)) return true;
-      return false;
-    });
-  };
-  // Titre identique une fois normalisé + artiste reconnu ; sinon seulement un score quasi parfait
-  const hit = list.find(rg => normalizeKey('', rg.title || '').replace('|||', '') === tn && sameArtist(rg))
-    || (list[0] && (list[0].score || 0) >= 98 && sameArtist(list[0]) ? list[0] : null);
-  const y = parseInt(String(hit?.['first-release-date'] || '').slice(0, 4), 10);
-  return y || null;
-}
-
-// Entrées masquées faute d'année qu'une recherche MusicBrainz peut encore compléter
-function topsYearCandidates(unknownRows) {
-  const cache = releaseYearCache(), seen = new Set(), out = [];
-  (unknownRows || []).forEach(r => {
-    const album = _topsType === 'albums' ? r.name : r.albumName;
-    if (!r.artist || !album) return;
-    const k = normalizeKey(r.artist, album);
-    if (seen.has(k)) return;
-    seen.add(k);
-    const c = cache[k];
-    if (c && (c.y || Date.now() - (c.t || 0) < RELEASE_YEAR_RETRY_MS)) return; // déjà tenté
-    out.push({ artist: r.artist, album, k });
-  });
-  return out; // déjà dans l'ordre du classement (les plus écoutés d'abord en mode Écoutes)
-}
-
-async function topsResolveYears() {
-  if (_yearResolveRunning) { _yearResolveAbort = true; return; }
-  const R = topsComputeRows();
-  if (!R) return;
-  const todo = topsYearCandidates(R.unknownYear).slice(0, TOPS_YEAR_BATCH);
-  if (!todo.length) { toast('Aucune entrée à chercher sur MusicBrainz'); return; }
-  _yearResolveRunning = true; _yearResolveAbort = false;
-  const cache = releaseYearCache();
-  let found = 0, done = 0, errors = 0;
-  const refresh = () => { Object.values(_topsCache).forEach(c => { c._enr = null; }); renderTops(); };
-  try {
-    for (const it of todo) {
-      if (_yearResolveAbort) break;
-      try {
-        const y = await mbFindReleaseYear(it.artist, it.album);
-        cache[it.k] = { y, t: Date.now() };
-        if (y) found++;
-      } catch (e) {
-        errors++;
-        console.warn('Année MusicBrainz introuvable pour', it.artist, '—', it.album, ':', e.message || e);
-        if (errors >= 5 && errors > done / 2) { toast('MusicBrainz ne répond pas correctement — recherche interrompue', 'warn'); break; }
-      }
-      done++;
-      _yearResolveProgress = `${done}/${todo.length} — ${found} année(s) trouvée(s)`;
-      const p = document.getElementById('tops-year-progress');
-      if (p) p.textContent = _yearResolveProgress;
-      if (done % 10 === 0) { saveReleaseYearCache(); refresh(); }
-    }
-  } finally {
-    saveReleaseYearCache();
-    _yearResolveRunning = false;
-    _yearResolveProgress = '';
-    refresh();
-    toast(`📅 MusicBrainz : ${found} année(s) trouvée(s) sur ${done} recherche(s)`);
-  }
-}
-
-// ===================== DATATION DES ALBUMS RYM PAR MUSICBRAINZ (v2026.12.08-05) =====================
-// Constat (page RYM fournie par Antoine) : la vue collection RYM enregistrée par Ctrl+S ne contient
-// AUCUNE date de parution — artiste, album, note, possession, tags seulement. Les 7 800 albums
-// RYM n'avaient donc jamais d'année, et le filtre « Parution » des Tops les écartait.
-// Décision d'Antoine : dater tout le RYM une fois pour toutes via MusicBrainz.
-// - Une requête release-group par album (mbFindReleaseYear), ~1 req/s : ~2 h 20 pour 7 800.
-// - Tourne en arrière-plan ; pause / reprise ; reprend tout seul au démarrage suivant si
-//   interrompu (onglet fermé). Rien n'est recherché deux fois : résultats (même négatifs,
-//   retentés après 30 jours) dans le cache des années de parution.
-// - L'année trouvée est aussi écrite dans rymData (r.year) → visible dans l'onglet RYM, persistée.
-// - Ordre : identifiant RYM décroissant quand il est connu (réimport des pages RYM) — RYM numérote
-//   ses fiches dans l'ordre de création, donc les sorties récentes (2026) sont datées en premier.
-const RYM_DATING_FLAG = 'terant_rym_dating_active';
-let _rymDatingRunning = false, _rymDatingAbort = false;
-
-function rymDatingTodo() {
-  const cache = releaseYearCache(), seen = new Set(), out = [];
-  rymData.forEach(r => {
-    if (!r.artist || !r.album || parseYearLoose(r.year)) return;
-    const k = normalizeKey(r.artist, r.album);
-    if (seen.has(k)) return;
-    seen.add(k);
-    const c = cache[k];
-    if (c && (c.y || Date.now() - (c.t || 0) < RELEASE_YEAR_RETRY_MS)) return;
-    out.push({ artist: r.artist, album: r.album, k, rymId: r.rymId || 0 });
-  });
-  out.sort((a, b) => (b.rymId || 0) - (a.rymId || 0));
-  return out;
-}
-
-// Reporte dans rymData les années déjà présentes dans le cache (ex. trouvées depuis les Tops)
-function applyCachedYearsToRym() {
-  const cache = releaseYearCache();
-  let n = 0;
-  rymData.forEach(r => {
-    if (parseYearLoose(r.year)) return;
-    const y = cache[normalizeKey(r.artist, r.album)]?.y;
-    if (y) { r.year = String(y); n++; }
-  });
-  return n;
-}
-
-function rymDatingStatus(txt, cls) {
-  const el = document.getElementById('status-rym-dating');
-  if (el) { el.textContent = txt; el.className = 'status' + (cls ? ' ' + cls : ''); }
-  const btn = document.getElementById('btn-rym-dating');
-  if (btn) btn.textContent = _rymDatingRunning ? '⏸ Pause datation' : '📅 Dater les albums RYM (MusicBrainz)';
-}
-
-function refreshRymDatingInfo() {
-  if (_rymDatingRunning) return;
-  const total = rymData.length;
-  const dated = rymData.filter(r => parseYearLoose(r.year)).length;
-  const todo = rymDatingTodo().length;
-  const eta = Math.ceil(todo * 1.15 / 60);
-  rymDatingStatus(`${dated.toLocaleString('fr-FR')} / ${total.toLocaleString('fr-FR')} albums RYM datés · ${todo.toLocaleString('fr-FR')} à chercher${todo ? ` (~${eta >= 60 ? Math.floor(eta / 60) + ' h ' + (eta % 60) + ' min' : eta + ' min'})` : ''}`);
-}
-
-async function startRymDating(opts = {}) {
-  if (_rymDatingRunning) { _rymDatingAbort = true; return; } // le bouton sert aussi de pause
-  const resumed = !!opts.resumed;
-  const fromCache = applyCachedYearsToRym();
-  const todo = rymDatingTodo();
-  if (!todo.length) {
-    try { localStorage.removeItem(RYM_DATING_FLAG); } catch (e) {}
-    if (fromCache) saveToStorage();
-    refreshRymDatingInfo();
-    if (!resumed) toast('Tous les albums RYM sont déjà datés ou déjà cherchés');
-    return;
-  }
-  _rymDatingRunning = true; _rymDatingAbort = false;
-  try { localStorage.setItem(RYM_DATING_FLAG, '1'); } catch (e) {}
-  const cache = releaseYearCache();
-  const byKey = new Map();
-  rymData.forEach(r => { const k = normalizeKey(r.artist, r.album); if (!byKey.has(k)) byKey.set(k, []); byKey.get(k).push(r); });
-  let done = 0, found = 0, errStreak = 0, sinceSave = 0;
-  const t0 = Date.now();
-  if (resumed) toast(`📅 Datation RYM reprise — ${todo.length.toLocaleString('fr-FR')} album(s) restant(s)`);
-  const persist = () => {
-    saveReleaseYearCache();
-    if (sinceSave) { saveToStorage(); sinceSave = 0; }
-    Object.values(_topsCache).forEach(c => { c._enr = null; c._rymOnly = null; });
-  };
-  try {
-    for (const it of todo) {
-      if (_rymDatingAbort) break;
-      // Daté entre-temps (ex. import de l'export CSV RYM pendant la datation) : rien à chercher
-      if ((byKey.get(it.k) || []).some(r => parseYearLoose(r.year))) { done++; continue; }
-      try {
-        const y = await mbFindReleaseYear(it.artist, it.album);
-        errStreak = 0;
-        cache[it.k] = { y, t: Date.now() };
-        if (y) {
-          found++; sinceSave++;
-          (byKey.get(it.k) || []).forEach(r => { r.year = String(y); });
-        }
-      } catch (e) {
-        errStreak++;
-        console.warn('Datation RYM :', it.artist, '—', it.album, ':', e.message || e);
-        if (errStreak >= 8) { // MusicBrainz indisponible : on s'arrête, reprise au prochain démarrage
-          rymDatingStatus('⚠️ MusicBrainz ne répond plus — datation suspendue, reprise au prochain démarrage (ou relance le bouton).', 'err');
-          break;
-        }
-        await new Promise(r => setTimeout(r, 5000 * errStreak));
-        continue;
-      }
-      done++;
-      if (done % 10 === 0) saveReleaseYearCache();
-      if (sinceSave >= 50) persist();
-      const perItem = (Date.now() - t0) / done;
-      const left = Math.ceil((todo.length - done) * perItem / 60000);
-      rymDatingStatus(`Datation RYM : ${done.toLocaleString('fr-FR')} / ${todo.length.toLocaleString('fr-FR')} — ${found.toLocaleString('fr-FR')} année(s) trouvée(s) — encore ~${left >= 60 ? Math.floor(left / 60) + ' h ' + (left % 60) + ' min' : left + ' min'}`);
-    }
-  } finally {
-    _rymDatingRunning = false;
-    persist();
-    const finished = !_rymDatingAbort && done + 0 >= todo.length;
-    if (finished) { try { localStorage.removeItem(RYM_DATING_FLAG); } catch (e) {} }
-    else if (_rymDatingAbort) { try { localStorage.removeItem(RYM_DATING_FLAG); } catch (e) {} } // pause volontaire : pas de reprise auto
-    if (document.getElementById('sec-tops')?.classList.contains('active')) renderTops();
-    if (document.getElementById('sec-rym')?.classList.contains('active') && typeof renderRYM === 'function') renderRYM();
-    const msg = `${found.toLocaleString('fr-FR')} année(s) trouvée(s) sur ${done.toLocaleString('fr-FR')} album(s) cherché(s)`;
-    if (finished) { refreshRymDatingInfo(); toast(`📅 Datation RYM terminée — ${msg}`); }
-    else if (_rymDatingAbort) { refreshRymDatingInfo(); toast(`⏸ Datation RYM en pause — ${msg}`); }
-  }
-}
-
-// Reprise automatique si la datation a été interrompue par la fermeture de l'onglet
-function resumeRymDatingIfActive() {
-  let active = false;
-  try { active = localStorage.getItem(RYM_DATING_FLAG) === '1'; } catch (e) {}
-  if (active && rymData.length && !_rymDatingRunning) startRymDating({ resumed: true });
-  else refreshRymDatingInfo();
-}
-
-// Bandeau en tête de liste quand le filtre de parution masque des entrées sans année
-function topsYearNoticeHtml(unknownRows) {
-  if (!unknownRows || !unknownRows.length) return '';
-  const cand = topsYearCandidates(unknownRows).length;
-  const noAlbum = _topsType === 'tracks' ? unknownRows.filter(r => !r.albumName && !r.album).length : 0;
-  const btn = _yearResolveRunning
-    ? `<button class="btn btn-sm" onclick="topsResolveYears()">⏹ Arrêter</button> <span id="tops-year-progress" style="font-family:var(--mono)">${esc(_yearResolveProgress)}</span>`
-    : cand ? `<button class="btn btn-sm" onclick="topsResolveYears()" title="Recherche artiste + titre sur MusicBrainz, ~1 s par entrée, résultat mémorisé">🔎 Chercher l’année sur MusicBrainz (${Math.min(cand, TOPS_YEAR_BATCH)}${cand > TOPS_YEAR_BATCH ? ' sur ' + cand : ''})</button>` : '';
-  return `<div class="card" style="font-size:12px;color:var(--text2);display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:4px">
-    <span>📅 ${unknownRows.length.toLocaleString('fr-FR')} entrée(s) masquée(s) faute d’année de parution connue${noAlbum ? ` (dont ${noAlbum} morceau(x) sans album)` : ''}${!cand && !_yearResolveRunning ? ' — déjà cherchées sur MusicBrainz, sans résultat' : ''}.</span>${btn}
-  </div>`;
-}
-
-// Enrichit une entrée du top avec possession / genre / année / notes (structure seulement — les
-// notes perso sont relues en direct au rendu, voir topsNotes(), pour refléter une note posée
-// pendant la session sans attendre une invalidation du cache).
-function topsEnrich(type, it, wishKeys) {
-  const idx = topsIndexes();
-  const out = { ...it, owned: null, ownedCount: 0, genre: '', year: null, inWish: false };
-  if (type === 'albums') {
-    const a = _topsLookup(idx.albumByKey, it.artist, it.name);
-    const rym = lookupRym(it.artist, it.name, a?.id) || lookupRym(cleanDiscogsArtist(it.artist), it.name, a?.id);
-    out.owned = a;
-    out.genre = a?.genre || rym?.genre || '';
-    out.year = a ? (originalYearOf(a) || null) : (parseYearLoose(rym?.year) || topsKnownYear(it.artist, it.name));
-    out.rym = rym?.rating || 0;
-    out.rymRef = rym || null;
-    out.note = a?.note || 0;
-    out.inWish = wishKeys.has(normalizeKey(it.artist, it.name));
-  } else if (type === 'artists') {
-    let list = [];
-    for (const av of artistVariants(it.artist)) { const l = idx.albumsByArtist.get(av); if (l) { list = l; break; } }
-    out.ownedCount = list.length;
-    out.ownedList = list;
-    const gc = {};
-    list.forEach(a => (a.genre || '').split(/[;,/]/).map(g => g.trim()).filter(Boolean).forEach(g => { gc[g] = (gc[g] || 0) + 1; }));
-    out.genres = Object.entries(gc).sort((x, y) => y[1] - x[1]).map(e => e[0]);
-    out.genre = out.genres.join(', ');
-    // Note RYM d'un artiste = moyenne des notes RYM de ses albums possédés
-    const ryms = list.map(a => (lookupRym(a.artist, a.album, a.id) || lookupRym(cleanDiscogsArtist(a.artist), a.album, a.id))?.rating || 0).filter(v => v > 0);
-    out.rym = ryms.length ? ryms.reduce((s, v) => s + v, 0) / ryms.length : 0;
-  } else {
-    const a = _topsLookup(idx.trackToAlbum, it.artist, it.name);
-    const iso = !a ? _topsLookup(idx.isolated, it.artist, it.name) : null;
-    out.owned = a || (iso ? { isolated: true } : null);
-    out.album = a;
-    out.isoTrack = iso;
-    if (a) {
-      const tn = normalizeKey('', it.name).replace('|||', '');
-      const t = (albumTracksCache[a.id] || []).find(x => x.title && normalizeKey('', x.title).replace('|||', '') === tn);
-      out.trackTitle = t?.title || null;
-    }
-    out.genre = a?.genre || '';
-    // Morceau non possédé : année de son album (tag d'album des écoutes)
-    out.year = a ? (originalYearOf(a) || null) : (it.albumName ? topsKnownYear(it.artist, it.albumName) : null);
-    out.rym = 0; // pas de note RYM par morceau
-  }
-  return out;
-}
-
-// Enrichissement mémorisé par entrée de cache, recalculé dès que _cache est invalidé (nouvel
-// objet) — « depuis le début » peut compter des dizaines de milliers d'entrées.
-function topsEnrichedRows(cached, type) {
-  if (cached._enr && cached._enrFor === _cache && cached._enrType === type) return cached._enr;
-  const noWish = new Set();
-  cached._enr = cached.items.map((it, i) => ({ ...topsEnrich(type, it, noWish), rank: i + 1 }));
-  cached._enrFor = _cache;
-  cached._enrType = type;
-  return cached._enr;
-}
-
-// v2026.12.08-04 : albums notés sur RYM absents des écoutes de la période (0 écoute). Sans eux,
-// un album de 2026 noté sur RYM mais pas encore écouté via last.fm / ListenBrainz n'apparaissait
-// jamais, même filtré sur sa parution ou classé par note. Rang par écoutes : aucun (« – »).
-function topsRymOnlyRows(cached) {
-  if (cached._rymOnly && cached._rymOnlyFor === _cache && cached._rymOnlyLen === rymData.length) return cached._rymOnly;
-  const used = new Set();
-  topsEnrichedRows(cached, 'albums').forEach(r => { if (r.rymRef) used.add(r.rymRef); });
-  const seen = new Set(), noWish = new Set(), out = [];
-  rymData.forEach(rr => {
-    if (!(rr.rating > 0) || !rr.artist || !rr.album || used.has(rr)) return;
-    const k = normalizeKey(rr.artist, rr.album);
-    if (seen.has(k)) return;
-    seen.add(k);
-    const e = topsEnrich('albums', { name: rr.album, artist: rr.artist, plays: 0, image: '', mbid: '' }, noWish);
-    if (e.rymRef && used.has(e.rymRef)) return; // même entrée RYM déjà rattachée à une écoute
-    out.push({ ...e, rank: null, rymOnly: true });
-  });
-  cached._rymOnly = out; cached._rymOnlyFor = _cache; cached._rymOnlyLen = rymData.length;
-  return out;
-}
-
-// Notes d'une ligne, lues en direct : { perso, rym } sur 5
-function topsNotes(type, r) {
-  if (type === 'albums') return { perso: r.owned?.note || 0, rym: r.rym || 0 };
-  if (type === 'tracks') {
-    let perso = 0;
-    if (r.album && r.trackTitle) perso = getAlbumTrackRating(r.album.id, r.trackTitle) || 0;
-    else if (r.isoTrack) perso = r.isoTrack.note || 0;
-    return { perso, rym: 0 };
-  }
-  const notes = (r.ownedList || []).map(a => a.note || 0).filter(v => v > 0);
-  return { perso: notes.length ? notes.reduce((s, v) => s + v, 0) / notes.length : 0, rym: r.rym || 0 };
-}
-
-function topsPickNote(n, src) {
-  if (src === 'perso') return n.perso;
-  if (src === 'rym') return n.rym;
-  if (src === 'mix') return n.perso && n.rym ? (n.perso + n.rym) / 2 : (n.perso || n.rym);
-  return n.perso || n.rym; // 'persoFirst'
-}
-
-// Réglages du classement, mémorisés (localStorage)
-const TOPS_RANK_LS = 'terant_tops_rank';
-function topsRankSettings() {
-  const g = id => document.getElementById(id);
-  return {
-    sort: g('tops-sort')?.value || 'plays',
-    weight: Math.min(100, Math.max(0, parseInt(g('tops-weight')?.value ?? '50', 10) || 0)),
-    src: g('tops-note-src')?.value || 'persoFirst',
-    onlyRated: !!g('tops-only-rated')?.checked,
-    includeRym: g('tops-include-rym') ? !!g('tops-include-rym').checked : true,
-  };
-}
-function restoreTopsRankSettings() {
-  try {
-    const s = JSON.parse(localStorage.getItem(TOPS_RANK_LS) || 'null');
-    if (!s) return;
-    const g = id => document.getElementById(id);
-    if (g('tops-sort') && s.sort) g('tops-sort').value = s.sort;
-    if (g('tops-weight') && s.weight != null) g('tops-weight').value = s.weight;
-    if (g('tops-note-src') && s.src) g('tops-note-src').value = s.src;
-    if (g('tops-only-rated')) g('tops-only-rated').checked = !!s.onlyRated;
-    if (g('tops-include-rym') && s.includeRym != null) g('tops-include-rym').checked = !!s.includeRym;
-  } catch (e) {}
-}
-function onTopsRankChange() {
-  const s = topsRankSettings();
-  try { localStorage.setItem(TOPS_RANK_LS, JSON.stringify(s)); } catch (e) {}
-  const g = id => document.getElementById(id);
-  if (g('tops-weight-wrap')) g('tops-weight-wrap').style.display = s.sort === 'combo' ? 'inline-flex' : 'none';
-  if (g('tops-note-src')) g('tops-note-src').style.display = s.sort === 'plays' ? 'none' : '';
-  if (g('tops-weight-label')) g('tops-weight-label').textContent = `Écoutes ${100 - s.weight} % · Notes ${s.weight} %`;
-  renderTops();
-}
-
-// Filtre + classement de la vue courante (partagé par l'affichage et l'export CSV)
-function topsComputeRows() {
-  const range = topsRange();
-  const cached = _topsCache[_topsType + '|' + range.key];
-  if (!cached) return null;
-  const val = id => document.getElementById(id)?.value || '';
-  const genreF = val('tops-filter-genre').toLowerCase();
-  const yMin = parseInt(val('tops-filter-ymin'), 10);
-  const yMax = parseInt(val('tops-filter-ymax'), 10);
-  const own = val('tops-filter-owned');
-  const qArtist = val('tops-filter-artist').toLowerCase().trim();
-  const qTitle = val('tops-filter-title').toLowerCase().trim();
-  const persoOp = val('tops-filter-perso-op'), persoVal = val('tops-filter-perso-val');
-  const rymOp = val('tops-filter-rym-op'), rymVal = val('tops-filter-rym-val');
-  const S = topsRankSettings();
-  const wishKeys = new Set(wishlist.map(w => normalizeKey(w.artist, w.album)));
-  const yearApplies = _topsType !== 'artists' && (!isNaN(yMin) || !isNaN(yMax));
-
-  const unknownYear = [];
-  // Le rang par écoutes d'origine (#) est conservé, même quand les filtres masquent des entrées
-  let base = topsEnrichedRows(cached, _topsType);
-  if (_topsType === 'albums' && S.includeRym) base = base.concat(topsRymOnlyRows(cached));
-  let rows = base.map(r => {
-    const n = topsNotes(_topsType, r);
-    return { ...r, perso: n.perso, rymN: n.rym, noteUsed: topsPickNote(n, S.src),
-             inWish: _topsType === 'albums' && wishKeys.has(normalizeKey(r.artist, r.name)) };
-  });
-  rows = rows.filter(r => {
-    if (qArtist && !(r.artist || '').toLowerCase().includes(qArtist)) return false;
-    if (qTitle && _topsType !== 'artists') {
-      const hay = (r.name + ' ' + (_topsType === 'tracks' && r.album ? r.album.album : '')).toLowerCase();
-      if (!hay.includes(qTitle)) return false;
-    }
-    if (genreF && !(r.genre || '').toLowerCase().includes(genreF)) return false;
-    const isOwned = _topsType === 'artists' ? r.ownedCount > 0 : !!r.owned;
-    if (own === 'owned' && !isOwned) return false;
-    if (own === 'missing' && isOwned) return false;
-    if (own === 'wish' && !r.inWish) return false;
-    if (!matchNoteFilter(persoOp, persoVal, r.perso)) return false;
-    if (!matchNoteFilter(rymOp, rymVal, r.rymN)) return false;
-    if (S.onlyRated && !(r.noteUsed > 0)) return false;
-    // Année testée en dernier : on sait ainsi combien d'entrées ne sont écartées QUE faute d'année
-    if (yearApplies) {
-      if (!r.year) { unknownYear.push(r); return false; }
-      if (!isNaN(yMin) && r.year < yMin) return false;
-      if (!isNaN(yMax) && r.year > yMax) return false;
-    }
-    return true;
-  });
-
-  // Classement. Combiné : score = (1 − w) × écoutes normalisées + w × note / 5, écoutes passées
-  // en log (sinon un album écouté 800 fois écrase tout) et rapportées au max des lignes filtrées.
-  if (S.sort === 'combo') {
-    const maxPlays = Math.max(1, ...rows.map(r => r.plays));
-    const lm = Math.log1p(maxPlays), w = S.weight / 100;
-    rows.forEach(r => { r.score = (1 - w) * (Math.log1p(r.plays) / lm) + w * ((r.noteUsed || 0) / 5); });
-    rows.sort((a, b) => b.score - a.score || b.plays - a.plays);
-  } else if (S.sort === 'note') {
-    rows.sort((a, b) => (b.noteUsed || 0) - (a.noteUsed || 0) || b.plays - a.plays);
-  }
-  return { rows, cached, range, settings: S, unknownYear };
-}
-
-function renderTops() {
-  if (_topsType === 'rediscover') { renderRediscover(); return; }
-  const el = document.getElementById('tops-list');
-  if (!el) return;
-  const R = topsComputeRows();
-  if (!R) { loadTops(); return; }
-  const { rows, cached, range, settings: S, unknownYear } = R;
-  const yearNotice = topsYearNoticeHtml(unknownYear);
-  const limit = parseInt(document.getElementById('tops-limit')?.value || '50', 10);
-  const prevRanks = topsPrevRanks();
-  const reranked = S.sort !== 'plays';
-
-  const total = rows.length;
-  const shown = rows.slice(0, limit);
-  const totalPlays = cached.items.reduce((t, r) => t + r.plays, 0);
-  const rymOnlyCount = _topsType === 'albums' && S.includeRym ? topsRymOnlyRows(cached).length : 0;
-  const status = document.getElementById('tops-status');
-  if (status) {
-    const age = Math.round((Date.now() - cached.fetchedAt) / 60000);
-    const src = cached.source === 'local' ? ' · compteurs locaux (historique complet)' : cached.source === 'listenbrainz' ? ' · ListenBrainz' : '';
-    const how = S.sort === 'combo' ? ` · classement combiné (écoutes ${100 - S.weight} % / notes ${S.weight} %)` : S.sort === 'note' ? ' · classé par note' : '';
-    status.textContent = `${range.label} · ${cached.items.length.toLocaleString('fr-FR')} ${_topsType === 'albums' ? 'albums' : _topsType === 'artists' ? 'artistes' : 'morceaux'} · ${totalPlays.toLocaleString('fr-FR')} écoutes${src}${rymOnlyCount ? ` · + ${rymOnlyCount.toLocaleString('fr-FR')} notés RYM sans écoute` : ''}${how} · ${total !== cached.items.length + rymOnlyCount ? total.toLocaleString('fr-FR') + ' après filtres · ' : ''}${age < 1 ? 'à l’instant' : 'il y a ' + age + ' min'}`;
-  }
-  if (!shown.length) {
-    const emptyMsg = cached.items.length ? 'Aucun résultat avec ces filtres.'
-      : cached.source === 'listenbrainz' ? 'ListenBrainz n’a aucune écoute sur cette période.<div style="font-size:11px;margin-top:6px">Si ton historique last.fm n’a pas été importé dans ListenBrainz, seules les périodes récentes sont disponibles — « Depuis le début » reste complet.</div>'
-      : 'Aucune écoute enregistrée.';
-    el.innerHTML = yearNotice + `<div class="empty"><div class="empty-icon">🕳️</div>${emptyMsg}</div>`;
-    return;
-  }
-  const maxPlays = Math.max(...shown.map(r => r.plays), 1);
-  const fmtNote = v => Number.isInteger(v * 2) ? v.toFixed(1) : v.toFixed(2);
-  el.innerHTML = yearNotice + shown.map((r, i) => {
-    const cover = _topsType === 'albums' && r.owned?.cover_url ? albumAvatar(r.owned)
-      : r.image ? `<img src="${escAttr(r.image)}" alt="" loading="lazy" referrerpolicy="no-referrer" style="width:100%;height:100%;object-fit:cover" onerror="this.remove()">`
-      : initials(r.artist);
-    const badges = [];
-    if (_topsType === 'artists') {
-      if (r.ownedCount) badges.push(`<span class="badge badge-flac">${r.ownedCount} album${r.ownedCount > 1 ? 's' : ''}</span>`);
-      else badges.push('<span class="badge badge-missing">non possédé</span>');
-    } else if (r.owned) {
-      badges.push(r.owned.isolated ? '<span class="badge badge-flac">morceau isolé</span>' : `<span class="badge badge-flac">possédé</span>`);
-      if (r.owned.cd || r.owned.has_cd) badges.push('<span class="badge badge-cd">CD</span>');
-    } else badges.push('<span class="badge badge-missing">non possédé</span>');
-    if (r.inWish) badges.push('<span class="badge badge-stock" style="color:#ff8ecb;border-color:rgba(255,105,180,0.25)">🎯 wishlist</span>');
-    const meta = [r.year || '', (r.genre || '').split(/[;,]/)[0].trim(), _topsType === 'tracks' && r.album ? r.album.album : '']
-      .filter(Boolean).map(esc).join(' · ');
-    const avgHint = _topsType === 'artists' ? ' title="Moyenne des albums possédés"' : '';
-    const noteParts = [];
-    if (r.perso) noteParts.push(`<span style="color:var(--accent)"${avgHint}>${fmtNote(r.perso)}★</span>`);
-    if (r.rymN) noteParts.push(`<span style="color:var(--amber)"${avgHint}>RYM ${r.rymN.toFixed(2)}</span>`);
-    if (S.sort === 'combo') noteParts.push(`<span title="Score combiné (0 → 1)">score ${r.score.toFixed(2)}</span>`);
-    const notes = noteParts.length ? `<span style="font-family:var(--mono);font-size:11px;color:var(--text3)">${noteParts.join(' · ')}</span>` : '';
-    const title = _topsType === 'artists' ? artistLink(r.artist) : esc(r.name);
-    const sub = _topsType === 'artists' ? '' : artistLink(r.artist);
-    const openOwned = _topsType === 'albums' && r.owned ? `editAlbum('${sid(r.owned.id)}')` : '';
-    const kind = _topsType === 'artists' ? 'artist' : _topsType === 'tracks' ? 'track' : 'album';
-    const actions = [
-      `<button class="btn btn-sm" onclick="event.stopPropagation();openYouTubeMusicSearch(unsid('${sid(r.artist)}'), unsid('${sid(_topsType === 'artists' ? '' : r.name)}'))" title="Écouter sur YouTube Music">▶️</button>`,
-      searchMenuBtn(r.artist, _topsType === 'artists' ? '' : r.name, kind),
-      _topsType === 'albums' && !r.owned && !r.inWish
-        ? `<button class="btn btn-sm" onclick="event.stopPropagation();topsAddToWishlist('${sid(r.artist)}','${sid(r.name)}',${r.plays})" title="Ajouter à la wishlist">🎯</button>` : '',
-    ].join('');
-    // Rang affiché : position dans le classement choisi ; le rang par écoutes reste visible dessous
-    const delta = prevRanks && r.rank != null ? rankDeltaBadge(r.rank, prevRanks.map.get(normalizeKey(r.artist, _topsType === 'artists' ? '' : r.name))) : '';
-    const playsRank = r.rank != null ? `#${r.rank}` : '–';
-    const rankCell = reranked
-      ? `${i + 1}<br><span title="${r.rank != null ? 'Rang par écoutes' : 'Aucune écoute sur la période'}" style="font-size:10px;color:var(--text3)">${playsRank}</span>${delta ? ' ' + delta : ''}`
-      : r.rank != null ? `${r.rank}${delta ? '<br>' + delta : ''}` : `<span title="Aucune écoute sur la période">–</span>`;
-    if (r.rymOnly) badges.push('<span class="badge badge-stock" title="Noté sur RYM, aucune écoute sur la période">RYM · 0 écoute</span>');
-    return `<div style="${TOPS_ROW_CSS}${openOwned ? 'cursor:pointer;' : ''}" ${openOwned ? `onclick="${openOwned}"` : ''} onmouseover="this.style.borderColor='var(--border2)'" onmouseout="this.style.borderColor='var(--border)'">
-      <div style="font-family:var(--mono);font-size:13px;color:var(--text3);width:40px;text-align:right;flex-shrink:0;line-height:1.2">${rankCell}</div>
-      <div class="artist-avatar" style="width:40px;height:40px">${cover}</div>
-      <div style="flex:1;min-width:0">
-        <div style="font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${title}</div>
-        <div style="font-size:12px;color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${sub}${sub && meta ? ' · ' : ''}<span style="color:var(--text3)">${meta}</span></div>
-        <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:3px;align-items:center">${badges.join('')}${notes}</div>
-      </div>
-      <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;width:150px">
-        <div class="plays-bar" style="min-width:80px"><div class="plays-fill" style="width:${Math.round(r.plays / maxPlays * 100)}%"></div></div>
-        <span class="mono" style="font-size:12px;color:var(--accent);min-width:44px;text-align:right">${r.plays.toLocaleString('fr-FR')}</span>
-      </div>
-      <div style="display:flex;gap:4px;flex-shrink:0" onclick="event.stopPropagation()">${actions}</div>
-    </div>`;
-  }).join('') + (total > limit ? `<div style="text-align:center;color:var(--text3);font-size:12px;padding:10px">… ${(total - limit).toLocaleString('fr-FR')} autre(s) — augmente la limite d’affichage</div>` : '')
-    + topsDroppedHtml(prevRanks, cached);
-}
-
-// Entrées du top 20 de la période précédente absentes du top 100 actuel
-function topsDroppedHtml(prevRanks, cached) {
-  if (!prevRanks) return '';
-  const cur = new Set(cached.items.slice(0, 100).map(it => normalizeKey(it.artist, _topsType === 'artists' ? '' : it.name)));
-  const dropped = prevRanks.items.slice(0, 20).map((it, i) => ({ ...it, prev: i + 1 }))
-    .filter(it => !cur.has(normalizeKey(it.artist, _topsType === 'artists' ? '' : it.name)));
-  if (!dropped.length) return '';
-  return `<div class="card" style="margin-top:10px"><div style="font-size:12px;color:var(--text3);margin-bottom:6px">⬇️ Sortis du classement (top 20 de ${esc(prevRanks.label)}, absents du top 100 actuel)</div>
-    <div style="display:flex;flex-wrap:wrap;gap:6px">${dropped.map(d => `<span class="badge badge-stock" title="Rang précédent : ${d.prev}">#${d.prev} ${esc(_topsType === 'artists' ? d.artist : d.name + ' — ' + d.artist)}</span>`).join('')}</div></div>`;
-}
-
-function topsAddToWishlist(artistSid, albumSid, plays) {
-  const artist = unsid(artistSid), album = unsid(albumSid);
-  const rym = lookupRym(artist, album) || lookupRym(cleanDiscogsArtist(artist), album);
-  addToWishlist(artist, album, rym?.year || '', 'lastfm', plays || 0, rym?.rating || 0, '');
-  renderTops();
-}
-
-function resetTopsFilters() {
-  ['tops-filter-genre', 'tops-filter-ymin', 'tops-filter-ymax', 'tops-filter-owned', 'tops-filter-artist', 'tops-filter-title',
-   'tops-filter-perso-op', 'tops-filter-perso-val', 'tops-filter-rym-op', 'tops-filter-rym-val']
-    .forEach(id => { const e = document.getElementById(id); if (e) e.value = ''; });
-  onNoteOpChange('tops-filter-perso-op', 'tops-filter-perso-val');
-  onNoteOpChange('tops-filter-rym-op', 'tops-filter-rym-val');
-  const only = document.getElementById('tops-only-rated');
-  if (only) only.checked = false;
-  onTopsRankChange(); // garde le mode de classement et le poids, re-rend la liste
-}
-
-function exportTopsCSV() {
-  if (_topsType === 'rediscover') {
-    const R = computeRediscover(rediscoverPeriod());
-    if (!R) return;
-    const rows = [['Artiste', 'Album', 'Année', 'Genre', 'Note perso', 'Note RYM', 'Écoutes totales']];
-    R.rows.forEach(({ a, rym }) => rows.push([a.artist, a.album, originalYearOf(a) || '', a.genre || '', a.note || '', rym || '', a.plays || 0]));
-    download(`a_redecouvrir_${rediscoverPeriod()}.csv`, '﻿' + rows.map(toCSVRow).join('\n'), 'text/csv;charset=utf-8');
-    return;
-  }
-  // Exporte la liste telle qu'affichée : filtres et classement appliqués (sans la limite d'affichage)
-  const R = topsComputeRows();
-  if (!R) return;
-  const combo = R.settings.sort === 'combo';
-  const head = ['Position', 'Rang écoutes', 'Artiste', _topsType === 'artists' ? '' : 'Titre', 'Écoutes', 'Note perso', 'Note RYM'];
-  if (combo) head.push('Score');
-  head.push('Possédé', 'Genre', 'Année');
-  const rows = [head];
-  R.rows.forEach((r, i) => {
-    const line = [i + 1, r.rank ?? '', r.artist, _topsType === 'artists' ? '' : r.name, r.plays,
-      r.perso ? Math.round(r.perso * 100) / 100 : '', r.rymN ? Math.round(r.rymN * 100) / 100 : ''];
-    if (combo) line.push(Math.round(r.score * 1000) / 1000);
-    line.push((_topsType === 'artists' ? r.ownedCount : !!r.owned) ? 'oui' : 'non', r.genre || '', r.year || '');
-    rows.push(line);
-  });
-  download(`tops_${_topsType}_${R.range.key}_${R.settings.sort}.csv`, '﻿' + rows.map(toCSVRow).join('\n'), 'text/csv;charset=utf-8');
-}
-
-// ===================== TOAST « ANNULER » (v2026.10.24-02) =====================
-// Les actions rapides (à vendre, wishlist, note, vente, retrait de wishlist) sont annulables
-// pendant 6 s depuis le toast (bouton « ↶ Annuler » ou Ctrl/Cmd+Z hors champ de saisie).
-// Une seule action annulable à la fois : toute nouvelle action (ou un toast simple) remplace la
-// précédente. Chaque appelant fournit sa propre fonction inverse — pas de snapshot global de
-// la collection (trop lourd à 2 600 albums), juste l'état précis qui a changé.
-let _undoAction = null;
-
-function toastUndo(msg, undoFn, type = 'success') {
-  const el = document.getElementById('toast');
-  if (!el) return;
-  el.innerHTML = '';
-  const span = document.createElement('span');
-  span.textContent = msg;
-  const b = document.createElement('button');
-  b.className = 'btn btn-sm';
-  b.textContent = '↶ Annuler';
-  b.style.marginLeft = '12px';
-  b.onclick = runUndo;
-  el.append(span, b);
-  el.className = 'toast show ' + type;
-  el.style.pointerEvents = 'auto';
-  _undoAction = undoFn;
-  clearTimeout(el._t);
-  el._t = setTimeout(() => { el.classList.remove('show'); el.style.pointerEvents = ''; _undoAction = null; }, 6000);
-}
-
-function runUndo() {
-  const fn = _undoAction;
-  _undoAction = null;
-  if (!fn) return;
-  try { fn(); } catch (e) { console.error('Annulation échouée', e); toast('Annulation impossible : ' + (e.message || e), 'error'); return; }
-  toast('↶ Action annulée');
-}
-
-document.addEventListener('keydown', e => {
-  if (!_undoAction || !(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'z' || e.shiftKey) return;
-  const tag = (e.target?.tagName || '').toLowerCase();
-  if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return;
-  e.preventDefault();
-  runUndo();
-});
-
-// Re-rend les vues susceptibles d'afficher l'état wishlist / à vendre / note, sans toucher
-// aux sections masquées (évite des rendus inutiles sur 2 600 albums).
-function refreshVisibleViews() {
-  const active = SECTIONS.find(s => document.getElementById('sec-' + s)?.classList.contains('active'));
-  const renderers = {
-    albums: renderAlbums, discographie: renderDiscographie, wishlist: renderWishlist,
-    missing: renderMissing, tops: renderTops, forsale: () => setForSaleTab(_forSaleTab),
-    'ok-albums': typeof renderOkAlbums === 'function' ? renderOkAlbums : null,
-  };
-  if (active === 'ratesession') { const a = rsCurrentAlbum(); rsRenderFolderInfo(a); }
-  else if (renderers[active]) renderers[active]();
-  updateNavBadges();
-}
-
-// Annulation d'une note album/morceau : restaure la note ET la file « Notes à reporter »
-// telle qu'elle était (queueNoteToReport peut avoir créé ou modifié une entrée).
-function noteUndoSnapshot(obj) {
-  return { obj, prev: obj.note || 0, ntr: JSON.stringify(notesToReport) };
-}
-function restoreNoteSnapshot(s) {
-  s.obj.note = s.prev;
-  notesToReport = JSON.parse(s.ntr);
-  invalidateCache();
-  saveToStorage();
-}
-
-// ===================== BONS PLANS WISHLIST (v2026.10.24-02) =====================
-// Prix cible par entrée wishlist (w.targetPrice, en €, stocké avec le reste de la wishlist
-// dans meta.wishlist_data — aucune migration) ; une entrée est un « bon plan » 🔥 quand son
-// estimation Discogs (≈ prix le plus bas, approximatif — cf. v2026.07.25-04) passe sous ce
-// seuil. L'estimation reste celle du bouton « 🔄 Estimer prix Discogs » de la Wishlist :
-// rien n'est interrogé automatiquement en arrière-plan.
-function wishIsDeal(w) {
-  return w.targetPrice != null && w.marketplace_price != null && !w.marketplace_no_match
-    && Number(w.marketplace_price) <= Number(w.targetPrice);
-}
-
-function wishDealsCount() { return wishlist.filter(wishIsDeal).length; }
-
-function promptWishTarget(id) {
-  const w = wishlist.find(x => x.id === id);
-  if (!w) return;
-  const raw = prompt(`Prix cible pour « ${w.artist} — ${w.album} » (€, vide = aucun) :`, w.targetPrice != null ? String(w.targetPrice).replace('.', ',') : '');
-  if (raw === null) return;
-  const t = raw.trim().replace(',', '.');
-  if (t === '') delete w.targetPrice;
-  else {
-    const n = parseFloat(t);
-    if (isNaN(n) || n < 0) { toast('Prix invalide', 'warn'); return; }
-    w.targetPrice = Math.round(n * 100) / 100;
-  }
-  saveToStorage();
-  renderWishlist();
-  if (wishIsDeal(w)) toast(`🔥 Bon plan : ${w.album} est déjà sous ton prix cible`);
-}
-
-// ===================== CTRL+K — ACTIONS (v2026.10.24-02) =====================
-// La recherche globale propose aussi des commandes (navigation, sync, estimations, thème…)
-// dont le libellé ou un mot-clé contient la saisie. ↑/↓ pour se déplacer, Entrée pour
-// lancer le résultat sélectionné.
-const GS_COMMANDS = [
-  { icon: '💿', label: 'Aller à : Collection', kw: 'albums collection', run: () => nav('albums') },
-  { icon: '📀', label: 'Aller à : Discographie', kw: 'cd discographie', run: () => nav('discographie') },
-  { icon: '🎯', label: 'Aller à : Wishlist albums', kw: 'wishlist envies', run: () => nav('wishlist') },
-  { icon: '🔥', label: 'Wishlist : bons plans', kw: 'wishlist bons plans deals prix cible', run: () => { nav('wishlist'); const s = document.getElementById('filter-wish-deal'); if (s) { s.value = 'deal'; renderWishlist(); } } },
-  { icon: '💸', label: 'Aller à : Ventes', kw: 'vente vendre vendu annonce', run: () => nav('forsale') },
-  { icon: '💰', label: 'Historique des ventes', kw: 'ventes historique encaissé', run: () => { nav('forsale'); setForSaleTab('history'); } },
-  { icon: '🎼', label: 'Aller à : Tous les morceaux', kw: 'morceaux pistes tracks', run: () => nav('all-tracks') },
-  { icon: '🎯', label: 'Aller à : Wishlist morceaux', kw: 'wishlist morceaux tracks', run: () => nav('track-wishlist') },
-  { icon: '🔍', label: 'Aller à : last.fm albums', kw: 'lastfm last.fm manquants albums', run: () => nav('missing') },
-  { icon: '🎵', label: 'Aller à : last.fm morceaux', kw: 'lastfm last.fm manquants morceaux', run: () => nav('missing-tracks') },
-  { icon: '⭐', label: 'Aller à : RYM', kw: 'rym rateyourmusic', run: () => nav('rym') },
-  { icon: '📈', label: 'Tops : 7 derniers jours', kw: 'tops semaine classement plus écoutés', run: () => openTopsPreset('albums', '7day') },
-  { icon: '📈', label: 'Tops : 30 derniers jours', kw: 'tops mois classement plus écoutés', run: () => openTopsPreset('albums', '1month') },
-  { icon: '📈', label: `Tops : année ${new Date().getFullYear()}`, kw: 'tops année an classement plus écoutés', run: () => openTopsPreset('albums', 'year', new Date().getFullYear()) },
-  { icon: '📈', label: `Tops : année ${new Date().getFullYear() - 1}`, kw: 'tops année an classement plus écoutés', run: () => openTopsPreset('albums', 'year', new Date().getFullYear() - 1) },
-  { icon: '🔁', label: 'À redécouvrir', kw: 'redécouvrir réécouter oubliés favoris', run: () => { nav('tops'); setTopsType('rediscover'); } },
-  { icon: '🗓️', label: 'Rétrospective annuelle', kw: 'rétrospective bilan année wrapped', run: () => nav('retro') },
-  { icon: '🎧', label: 'Albums écoutés à moitié', kw: 'audit moitié pistes écouter entier', run: () => { nav('import'); switchImportTab('audit'); } },
-  { icon: '🎤', label: 'Tops artistes : 12 derniers mois', kw: 'tops artistes classement', run: () => openTopsPreset('artists', '12month') },
-  { icon: '🎯', label: 'Session notation', kw: 'notation noter session', run: () => nav('ratesession') },
-  { icon: '📦', label: 'Session notation : Stock uniquement', kw: 'notation noter session stock', run: () => { rsFilters = { ...rsFilters, folder: 'stock' }; try { localStorage.setItem(RS_FILTERS_LS_KEY, JSON.stringify(rsFilters)); } catch (e) {} ratingSessionMode = 'albums'; nav('ratesession'); } },
-  { icon: '🎤', label: 'Aller à : Vue Artiste', kw: 'artiste discographie musicbrainz', run: () => nav('artistview') },
-  { icon: '💰', label: 'Aller à : Valeur collection', kw: 'valeur prix discogs estimation', run: () => nav('marketvalue') },
-  { icon: '📤', label: 'Aller à : Prêts en cours', kw: 'prêts prêté', run: () => nav('loans') },
-  { icon: '📋', label: 'Aller à : Notes à reporter', kw: 'notes reporter musicbee rym', run: () => nav('notestoreport') },
-  { icon: '📊', label: 'Aller à : Insights', kw: 'insights stats statistiques', run: () => nav('insights') },
-  { icon: '📥', label: 'Aller à : Import / Export', kw: 'import export sauvegarde', run: () => nav('import') },
-  { icon: '🔄', label: 'Synchroniser last.fm', kw: 'sync lastfm last.fm scrobbles', run: () => { nav('import'); connectLastfm(); } },
-  { icon: '🏷️', label: 'Estimer les prix Discogs de la wishlist', kw: 'prix estimation discogs wishlist', run: () => { nav('wishlist'); fetchWishlistMarketplaceEstimates(); } },
-  { icon: '💾', label: 'Exporter la sauvegarde JSON', kw: 'export sauvegarde backup json', run: () => exportJSON() },
-  { icon: '🌓', label: 'Basculer thème clair / sombre', kw: 'thème clair sombre dark light mode', run: () => toggleTheme() },
-];
-
-function _gsNorm(s) { return (s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, ''); }
-
-function gsMatchCommands(q) {
-  const nq = _gsNorm(q);
-  const words = nq.split(/\s+/).filter(Boolean);
-  return GS_COMMANDS
-    .map((c, i) => ({ c, i, hay: _gsNorm(c.label + ' ' + c.kw) }))
-    .filter(x => words.every(w => x.hay.includes(w)))
-    .sort((a, b) => (_gsNorm(a.c.label).includes(nq) ? 0 : 1) - (_gsNorm(b.c.label).includes(nq) ? 0 : 1))
-    .slice(0, 6);
-}
-
-function runGsCommand(i) {
-  closeGlobalSearchModal();
-  const c = GS_COMMANDS[i];
-  if (c) setTimeout(() => c.run(), 0);
-}
-
-function openTopsPreset(type, period, year) {
-  nav('tops');
-  const ps = document.getElementById('tops-period');
-  if (ps) ps.value = period;
-  if (year) { const ys = document.getElementById('tops-cal-year'); if (ys) ys.value = String(year); }
-  _topsType = type;
-  ['albums', 'artists', 'tracks'].forEach(k => document.getElementById('tops-type-btn-' + k)?.classList.toggle('active', k === type));
-  onTopsPeriodChange();
-}
-
-// Navigation clavier dans les résultats (↑/↓/Entrée)
-let _gsActiveIdx = 0;
-function gsHighlight(idx) {
-  const rows = [...document.querySelectorAll('#gs-results .gs-row')];
-  if (!rows.length) return;
-  _gsActiveIdx = Math.max(0, Math.min(rows.length - 1, idx));
-  rows.forEach((r, i) => { r.style.background = i === _gsActiveIdx ? 'var(--bg3)' : 'transparent'; });
-  rows[_gsActiveIdx].scrollIntoView?.({ block: 'nearest' });
-}
-(function () {
-  const inp = document.getElementById('gs-input');
-  if (!inp) return;
-  inp.addEventListener('keydown', e => {
-    if (e.key === 'ArrowDown') { e.preventDefault(); gsHighlight(_gsActiveIdx + 1); }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); gsHighlight(_gsActiveIdx - 1); }
-    else if (e.key === 'Enter') {
-      e.preventDefault();
-      _gsRun(); // résultats à jour même si le debounce n'a pas encore tourné
-      const rows = document.querySelectorAll('#gs-results .gs-row');
-      (rows[_gsActiveIdx] || rows[0])?.click();
-    }
-  });
-})();
-
-// ===================== THÈME CLAIR (v2026.10.24-02) =====================
-// Variables CSS redéfinies dans theme.css sous :root[data-theme="light"]. Le thème est posé
-// avant le premier rendu par un petit script en tête de index.html (pas de flash sombre) :
-// choix mémorisé (localStorage terant_theme) sinon préférence système.
-function currentTheme() { return document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark'; }
-function applyTheme(t) {
-  document.documentElement.setAttribute('data-theme', t);
-  const b = document.getElementById('theme-toggle');
-  if (b) { b.textContent = t === 'light' ? '🌙' : '☀️'; b.title = t === 'light' ? 'Passer en thème sombre' : 'Passer en thème clair'; }
-}
-function toggleTheme() {
-  const t = currentTheme() === 'light' ? 'dark' : 'light';
-  try { localStorage.setItem('terant_theme', t); } catch (e) {}
-  applyTheme(t);
-}
-applyTheme(currentTheme());
-
-// ===================== VUE MOSAÏQUE (v2026.10.24-02) =====================
-// Collection et Discographie : bascule tableau ↔ mosaïque de pochettes. Mêmes filtres, tri et
-// pagination (la mosaïque affiche exactement la page courante du tableau). Choix mémorisé par
-// vue en localStorage.
-const VIEW_MODE_LS_KEY = 'terant_view_mode_v1';
-let _viewMode = { collection: 'table', discographie: 'table' };
-try { _viewMode = { ..._viewMode, ...(JSON.parse(localStorage.getItem(VIEW_MODE_LS_KEY) || '{}')) }; } catch (e) {}
-
-function toggleViewMode(view) {
-  _viewMode[view] = _viewMode[view] === 'grid' ? 'table' : 'grid';
-  try { localStorage.setItem(VIEW_MODE_LS_KEY, JSON.stringify(_viewMode)); } catch (e) {}
-  if (view === 'collection') renderAlbums(); else renderDiscographie();
-}
-
-function mosaicCard(a) {
-  const f = a.folders || [];
-  const icons = [
-    (a.cd || a.has_cd) ? '💿' : '',
-    (f.includes('stock') || a.primaryFolder === 'stock') ? '📦' : '',
-    a.okFolder ? '✅' : '',
-    a.forSale ? '💸' : '',
-  ].filter(Boolean).join(' ');
-  const isStock = f.includes('stock') || a.primaryFolder === 'stock';
-  const open = isStock ? `openStockModal('${sid(a.id)}')` : `editAlbum('${sid(a.id)}')`;
-  const meta = [a.year, a.genre].filter(Boolean).join(' · ')
-    + (isStock && a.added_at ? ` · 📦 ${fmtAge(ageDays(a.added_at))}` : '')
-    + (a.location ? ` · 📍 ${a.location}` : '');
-  const stats = [
-    a.note ? `<span style="color:var(--accent)">${a.note.toFixed(1)}★</span>` : '',
-    a.plays ? `<span>${a.plays} ▶</span>` : '',
-  ].filter(Boolean).join(' · ');
-  return `<div class="cover-card" onclick="${open}">
-    ${icons ? `<span class="cover-flag" style="left:auto;right:6px;background:rgba(0,0,0,0.55)">${icons}</span>` : ''}
-    <div class="cover-thumb">${albumAvatar(a)}</div>
-    <div class="name" title="${escAttr(a.album)}">${esc(a.album)}</div>
-    <div class="sub" title="${escAttr(a.artist)}">${esc(a.artist)}</div>
-    ${meta ? `<div class="sub" style="opacity:0.75">${esc(meta)}</div>` : ''}
-    ${a.tags?.length ? `<div style="display:flex;flex-wrap:wrap;gap:3px;margin-top:4px">${tagChips(a, true)}</div>` : ''}
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;gap:4px">
-      <span style="font-family:var(--mono);font-size:11px;color:var(--text3)">${stats}</span>
-      <span style="display:flex;gap:3px" onclick="event.stopPropagation()">
-        <button class="btn btn-xs" onclick="openYouTubeMusicForAlbumId('${sid(a.id)}')" title="Écouter sur YouTube Music">▶️</button>
-        ${searchMenuBtn(a.artist, a.album).replace('btn btn-sm', 'btn btn-xs')}
-      </span>
-    </div>
-  </div>`;
-}
-
-function renderMosaic(view, slice) {
-  const gridId = view === 'collection' ? 'album-grid' : 'disco-grid';
-  const tbodyId = view === 'collection' ? 'album-tbody' : 'disco-tbody';
-  const btnId = view === 'collection' ? 'view-toggle-col' : 'view-toggle-disco';
-  const on = _viewMode[view] === 'grid';
-  const wrap = document.getElementById(tbodyId)?.closest('.table-wrap');
-  if (wrap) wrap.style.display = on ? 'none' : '';
-  const btn = document.getElementById(btnId);
-  if (btn) { btn.textContent = on ? '☰' : '▦'; btn.title = on ? 'Revenir au tableau' : 'Vue mosaïque de pochettes'; }
-  const grid = document.getElementById(gridId);
-  if (!grid) return;
-  grid.style.display = on ? 'grid' : 'none';
-  if (!on) return;
-  grid.innerHTML = slice.length
-    ? slice.map(mosaicCard).join('')
-    : '<div class="empty" style="grid-column:1/-1"><div class="empty-icon">📀</div>Aucun album</div>';
-}
-
-// ===================== STOCKAGE PERSISTANT + RAPPEL DE SAUVEGARDE (v2026.10.24-03) =====================
-// Depuis la Phase 1 (v2026.07.13), IndexedDB est la SEULE source de vérité : si le navigateur
-// l'efface (pression d'espace disque, « stockage au mieux » par défaut), la collection disparaît.
-// 1) navigator.storage.persist() demandé au démarrage → le navigateur s'engage à ne plus effacer
-//    les données de ce site automatiquement (Chrome l'accorde souvent sans question, surtout pour
-//    une PWA installée ; Firefox peut demander à l'utilisateur).
-// 2) Date de la dernière sauvegarde (export JSON ou image IndexedDB) mémorisée localement, affichée
-//    sous l'indicateur de synchro et dans Import / Export, + rappel au démarrage au-delà de 14 jours
-//    (une fois par jour au plus, bouton direct pour exporter).
-const LS_LAST_BACKUP = 'terant_last_full_backup';
-const LS_BACKUP_SNOOZE = 'terant_backup_reminder_day';
-const BACKUP_REMIND_DAYS = 14;
-let _storagePersisted = null; // true / false / null (API indisponible)
-
-async function ensurePersistentStorage() {
-  try {
-    if (navigator.storage?.persisted) {
-      _storagePersisted = await navigator.storage.persisted();
-      if (!_storagePersisted && navigator.storage.persist) _storagePersisted = await navigator.storage.persist();
-    } else _storagePersisted = null;
-  } catch (e) { _storagePersisted = null; }
-  renderStorageStatus();
-  return _storagePersisted;
-}
-
-function markBackupDone(kind) {
-  try { localStorage.setItem(LS_LAST_BACKUP, JSON.stringify({ at: new Date().toISOString(), kind })); } catch (e) {}
-  renderStorageStatus();
-}
-
-function lastBackupInfo() {
-  try {
-    const v = JSON.parse(localStorage.getItem(LS_LAST_BACKUP) || 'null');
-    if (!v?.at) return null;
-    return { ...v, days: Math.floor((Date.now() - new Date(v.at).getTime()) / 86400000) };
-  } catch (e) { return null; }
-}
-
-function _fmtBytes(n) {
-  if (!n && n !== 0) return '?';
-  const u = ['o', 'Ko', 'Mo', 'Go']; let i = 0;
-  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
-  return n.toLocaleString('fr-FR', { maximumFractionDigits: i ? 1 : 0 }) + ' ' + u[i];
-}
-
-async function renderStorageStatus() {
-  const info = lastBackupInfo();
-  const ageTxt = !info ? 'jamais' : info.days === 0 ? 'aujourd’hui' : info.days === 1 ? 'hier' : `il y a ${info.days} j`;
-  const late = !info || info.days >= BACKUP_REMIND_DAYS;
-  const side = document.getElementById('backup-age');
-  if (side) {
-    side.textContent = `💾 Sauvegarde : ${ageTxt}`;
-    side.style.color = late ? 'var(--amber)' : 'var(--text3)';
-    side.title = (info ? `Dernière sauvegarde (${info.kind === 'idb' ? 'image IndexedDB' : 'JSON'}) le ${new Date(info.at).toLocaleString('fr-FR')}` : 'Aucune sauvegarde enregistrée depuis ce navigateur')
-      + ' — cliquer pour ouvrir Import / Export';
-  }
-  const el = document.getElementById('storage-status');
-  if (!el) return;
-  let usage = '';
-  try {
-    if (navigator.storage?.estimate) {
-      const e = await navigator.storage.estimate();
-      usage = ` · ${_fmtBytes(e.usage)} utilisés${e.quota ? ' sur ' + _fmtBytes(e.quota) + ' disponibles' : ''}`;
-    }
-  } catch (e) {}
-  const pers = _storagePersisted === true ? '<span style="color:var(--accent)">✓ persistant</span> (le navigateur ne l’effacera pas de lui-même)'
-    : _storagePersisted === false ? '<span style="color:var(--amber)">⚠️ non persistant</span> — le navigateur peut effacer les données en cas de manque d’espace. <button class="btn btn-sm" onclick="ensurePersistentStorage()">Redemander</button> (installer l’app en PWA aide souvent)'
-    : '<span style="color:var(--text3)">état inconnu</span> (API non disponible dans ce navigateur)';
-  el.innerHTML = `<div>Stockage local : ${pers}${usage}</div>
-    <div style="margin-top:4px">Dernière sauvegarde : <strong style="color:${late ? 'var(--amber)' : 'var(--text)'}">${ageTxt}</strong>${info ? ` (${info.kind === 'idb' ? 'image IndexedDB complète' : 'export JSON'})` : ''}${late ? ` — rappel au-delà de ${BACKUP_REMIND_DAYS} jours` : ''}</div>`;
-}
-
-// Toast avec un bouton d'action (distinct de toastUndo : pas d'annulation, pas de Ctrl+Z)
-function toastAction(msg, label, fn, type = 'warn', ms = 12000) {
-  const el = document.getElementById('toast');
-  if (!el) return;
-  _undoAction = null;
-  el.innerHTML = '';
-  const span = document.createElement('span'); span.textContent = msg;
-  const b = document.createElement('button');
-  b.className = 'btn btn-sm'; b.textContent = label; b.style.marginLeft = '12px';
-  b.onclick = () => { el.classList.remove('show'); el.style.pointerEvents = ''; fn(); };
-  el.append(span, b);
-  el.className = 'toast show ' + type;
-  el.style.pointerEvents = 'auto';
-  clearTimeout(el._t);
-  el._t = setTimeout(() => { el.classList.remove('show'); el.style.pointerEvents = ''; }, ms);
-}
-
-function maybeRemindBackup() {
-  if (!albums.length) return; // collection vide / démo : rien à sauvegarder
-  const info = lastBackupInfo();
-  if (info && info.days < BACKUP_REMIND_DAYS) return;
-  const today = new Date().toISOString().slice(0, 10);
-  try { if (localStorage.getItem(LS_BACKUP_SNOOZE) === today) return; localStorage.setItem(LS_BACKUP_SNOOZE, today); } catch (e) {}
-  toastAction(info ? `💾 Dernière sauvegarde il y a ${info.days} jours` : '💾 Aucune sauvegarde de la collection depuis ce navigateur', 'Exporter maintenant', () => exportJSON());
-}
-
-// ===================== NOTE SUGGÉRÉE DEPUIS LES PISTES (v2026.10.24-03) =====================
-// Session notation (mode Albums) : moyenne des pistes déjà notées de l'album courant (note
-// posée dans l'app via trackNoteOverrides, sinon note MusicBee importée), proposée comme point
-// de départ à côté de la suggestion RYM — jamais posée automatiquement. Se met à jour en direct
-// quand on note une piste du panneau tracklist.
-function albumTrackRatingStats(albumId) {
-  const mb = (albumTracksCache[albumId] || []).filter(t => t.source === 'musicbee' && t.title);
-  const rated = mb.map(t => getAlbumTrackRating(albumId, t.title) || 0).filter(n => n > 0);
-  const avg = rated.length ? rated.reduce((s, n) => s + n, 0) / rated.length : 0;
-  return { n: rated.length, total: mb.length, avg, suggested: Math.round(avg * 2) / 2 };
-}
-
-function rsRenderTrackSuggestion(a) {
-  const el = document.getElementById('rs-track-suggestion');
-  if (!el) return;
-  const st = a ? albumTrackRatingStats(a.id) : { n: 0 };
-  if (!st.n) { el.style.display = 'none'; el.innerHTML = ''; return; }
-  el.style.display = 'block';
-  el.innerHTML = `<div style="font-size:12px;color:var(--accent);margin-bottom:10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-    Moyenne des pistes notées : ${st.avg.toFixed(2)}★ <span style="color:var(--text3)">(${st.n}/${st.total} piste${st.total > 1 ? 's' : ''})</span>
-    <button class="btn btn-xs" onclick="rsRateCurrent(${st.suggested})" title="Noter l'album ${st.suggested}★">Utiliser ${st.suggested}★</button>
-  </div>`;
-}
-
-// ===================== AUDIT : NOTES VS ÉCOUTES (v2026.10.24-03) =====================
-// Deux listes de désaccord entre ce qu'on dit (note perso) et ce qu'on fait (écoutes last.fm) :
-// bien notés mais quasi jamais écoutés (à réécouter, ou note à revoir) et très écoutés mais mal
-// notés (note probablement trop sévère). Seuil « très écouté » relatif à la collection : 75e
-// centile des écoutes des albums notés (min. 20), pour s'adapter au volume d'écoute réel.
-const NOTEPLAYS_HIGH_NOTE = 4.5, NOTEPLAYS_LOW_PLAYS = 3, NOTEPLAYS_LOW_NOTE = 2.5;
-
-function computeNotePlaysDisagreements() {
-  const rated = ownedAlbumsForCovers().filter(a => a.note > 0);
-  const playsSorted = rated.map(a => a.plays || 0).filter(p => p > 0).sort((x, y) => x - y);
-  const p75 = playsSorted.length ? playsSorted[Math.floor(playsSorted.length * 0.75)] : 0;
-  const highPlays = Math.max(20, p75);
-  const lovedUnplayed = rated.filter(a => a.note >= NOTEPLAYS_HIGH_NOTE && (a.plays || 0) <= NOTEPLAYS_LOW_PLAYS)
-    .sort((x, y) => y.note - x.note || (x.plays || 0) - (y.plays || 0));
-  const playedDisliked = rated.filter(a => a.note <= NOTEPLAYS_LOW_NOTE && (a.plays || 0) >= highPlays)
-    .sort((x, y) => (y.plays || 0) - (x.plays || 0));
-  return { lovedUnplayed, playedDisliked, highPlays };
-}
-
-function renderAuditNotePlays() {
-  const el = document.getElementById('audit-noteplays-list');
-  if (!el) return;
-  const { lovedUnplayed, playedDisliked, highPlays } = computeNotePlaysDisagreements();
-  const ctr = document.getElementById('audit-noteplays-counter');
-  if (ctr) ctr.textContent = `${lovedUnplayed.length} bien noté(s) peu écouté(s) · ${playedDisliked.length} très écouté(s) mal noté(s)`;
-  const row = a => `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid var(--border);cursor:pointer" onclick="editAlbum('${sid(a.id)}')">
-    <div style="min-width:0"><div style="font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(a.album)}</div><div style="font-size:11px;color:var(--text3)">${esc(a.artist)}</div></div>
-    <div style="display:flex;gap:6px;align-items:center;flex-shrink:0">
-      <span style="font-family:var(--mono);font-size:12px"><span style="color:var(--accent)">${a.note.toFixed(1)}★</span> · ${(a.plays || 0).toLocaleString('fr-FR')} ▶</span>
-      <button class="btn btn-xs" onclick="event.stopPropagation();openYouTubeMusicForAlbumId('${sid(a.id)}')" title="Écouter">▶️</button>
-    </div>
-  </div>`;
-  const block = (title, sub, list) => `<div style="margin-bottom:12px">
-    <div style="font-size:12px;font-weight:600;margin:4px 0 2px">${title} <span style="font-weight:400;color:var(--text3)">(${list.length})</span></div>
-    <div style="font-size:11px;color:var(--text3);margin-bottom:4px">${sub}</div>
-    ${list.length ? list.slice(0, 50).map(row).join('') + (list.length > 50 ? `<div style="font-size:11px;color:var(--text3);padding:4px 0">… ${list.length - 50} de plus</div>` : '') : '<div style="font-size:12px;color:var(--text3);padding:6px 0">Aucun</div>'}
-  </div>`;
-  el.innerHTML =
-    block('💎 Bien notés, presque jamais écoutés', `note ≥ ${NOTEPLAYS_HIGH_NOTE}★ et ≤ ${NOTEPLAYS_LOW_PLAYS} écoutes — à réécouter, ou note à revoir`, lovedUnplayed) +
-    block('🔁 Très écoutés, mal notés', `note ≤ ${NOTEPLAYS_LOW_NOTE}★ et ≥ ${highPlays} écoutes (75e centile de tes albums notés) — note peut-être trop sévère`, playedDisliked);
-}
-
-// ===================== ÉTAT DU DISQUE (v2026.10.24-03) =====================
-// Échelle Goldmine (celle de Discogs), disque et pochette séparés. Stocké sur l'album
-// (a.condition = { media, sleeve }) pour les CD à vendre, recopié dans le journal des ventes et
-// repris dans le texte d'annonce. Persisté via la colonne JSON `condition` de la table albums
-// (IndexedDB : aucune migration).
-const CONDITIONS = [
-  { v: 'M', label: 'M — Neuf (scellé)' }, { v: 'NM', label: 'NM — Quasi neuf' },
-  { v: 'VG+', label: 'VG+ — Très bon état' }, { v: 'VG', label: 'VG — Bon état' },
-  { v: 'G+', label: 'G+ — Correct' }, { v: 'G', label: 'G — Usé' },
-  { v: 'F', label: 'F — Abîmé' }, { v: 'P', label: 'P — Mauvais état' },
-];
-
-function conditionSelectHtml(id, value, onchange, compact) {
-  return `<select ${id ? `id="${id}"` : ''} ${onchange ? `onchange="${onchange}"` : ''} onclick="event.stopPropagation()" style="${compact ? 'font-size:11px;padding:3px 4px' : ''}">
-    <option value="">${compact ? '–' : 'Non précisé'}</option>
-    ${CONDITIONS.map(c => `<option value="${c.v}" ${c.v === value ? 'selected' : ''}>${compact ? c.v : c.label}</option>`).join('')}
-  </select>`;
-}
-
-function conditionLabel(cond) {
-  if (!cond || (!cond.media && !cond.sleeve)) return '';
-  return [cond.media ? `disque ${cond.media}` : '', cond.sleeve ? `pochette ${cond.sleeve}` : ''].filter(Boolean).join(', ');
-}
-
-function setAlbumCondition(idSid, field, value) {
-  const realId = unsid(idSid);
-  const a = albums.find(x => x.id === realId || x.id === String(realId));
-  if (!a) return;
-  a.condition = { ...(a.condition || {}), [field]: value || undefined };
-  if (!a.condition.media && !a.condition.sleeve) delete a.condition;
-  saveToStorage();
-}
-
-// ===================== COURBES SVG (v2026.10.24-04) =====================
-// Remplace les barres CSS d'Insights / Valeur collection par de vraies courbes, sans librairie
-// (l'app n'en charge aucune hormis SheetJS) : SVG généré, axe Y gradué, infobulle par point
-// (<title>), aire sous la 1re série, séries supplémentaires en pointillés possibles.
-const CHART_COLORS = ['var(--accent)', 'var(--blue)', 'var(--amber)', 'var(--purple)', 'var(--red)', '#4fd1c5', '#f687b3', 'var(--text2)'];
-
-function _niceMax(v) {
-  if (v <= 0) return 1;
-  const p = Math.pow(10, Math.floor(Math.log10(v)));
-  for (const m of [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) if (m * p >= v) return m * p;
-  return 10 * p;
-}
-
-// series : [{ name, values:[number|null], color?, dashed?, area? }] ; labels : [string] (axe X)
-function svgLineChart({ series, labels, height = 170, fmtY = v => Math.round(v).toLocaleString('fr-FR'), tip }) {
-  const n = labels.length;
-  if (n < 2 || !series.length) return '';
-  const W = 640, H = height, pl = 52, pr = 12, pt = 10, pb = 24;
-  const all = series.flatMap(s => s.values.filter(v => v != null && isFinite(v)));
-  const max = _niceMax(Math.max(...all, 0));
-  const x = i => pl + (i / (n - 1)) * (W - pl - pr);
-  const y = v => pt + (1 - v / max) * (H - pt - pb);
-  let out = '';
-  for (let k = 0; k <= 4; k++) {
-    const v = max * k / 4, yy = y(v).toFixed(1);
-    out += `<line x1="${pl}" x2="${W - pr}" y1="${yy}" y2="${yy}" stroke="var(--border)" stroke-width="1" ${k ? 'stroke-dasharray="2 4"' : ''}/>`;
-    out += `<text x="${pl - 6}" y="${(+yy + 3.5).toFixed(1)}" text-anchor="end" font-size="10" fill="var(--text3)" font-family="DM Mono, monospace">${esc(fmtY(v))}</text>`;
-  }
-  const step = Math.max(1, Math.ceil(n / 8));
-  labels.forEach((l, i) => {
-    // une étiquette toutes les `step` positions + la dernière, sans chevaucher l'avant-dernière
-    if (i !== n - 1 && (i % step || (n - 1 - i) < step)) return;
-    out += `<text x="${x(i).toFixed(1)}" y="${H - 6}" text-anchor="${i === 0 ? 'start' : i === n - 1 ? 'end' : 'middle'}" font-size="10" fill="var(--text3)" font-family="DM Mono, monospace">${esc(l)}</text>`;
-  });
-  series.forEach((s, si) => {
-    const color = s.color || CHART_COLORS[si % CHART_COLORS.length];
-    const pts = s.values.map((v, i) => (v == null || !isFinite(v)) ? null : [x(i), y(v), v, i]).filter(Boolean);
-    if (pts.length < 2) return;
-    const d = pts.map((p, i) => `${i ? 'L' : 'M'}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join('');
-    if (s.area) out += `<path d="${d}L${pts[pts.length - 1][0].toFixed(1)},${y(0).toFixed(1)}L${pts[0][0].toFixed(1)},${y(0).toFixed(1)}Z" fill="${color}" opacity="0.12"/>`;
-    out += `<path d="${d}" fill="none" stroke="${color}" stroke-width="${s.dashed ? 1.5 : 2}" ${s.dashed ? 'stroke-dasharray="5 4"' : ''} stroke-linejoin="round" stroke-linecap="round"/>`;
-    if (!s.dashed) pts.forEach(p => {
-      const t = tip ? tip(s, p[3], p[2]) : `${s.name ? s.name + ' — ' : ''}${labels[p[3]]} : ${fmtY(p[2])}`;
-      if (n <= 40) out += `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="2.5" fill="${color}"/>`;
-      out += `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="8" fill="transparent"><title>${esc(t)}</title></circle>`;
-    });
-  });
-  return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;height:auto;max-height:${Math.round(H * 1.4)}px" role="img">${out}</svg>`;
-}
-
-function chartLegend(series) {
-  return `<div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:6px;font-size:11px;color:var(--text2)">${series.map((s, i) =>
-    `<span style="display:inline-flex;align-items:center;gap:5px"><span style="width:14px;height:0;border-top:2px ${s.dashed ? 'dashed' : 'solid'} ${s.color || CHART_COLORS[i % CHART_COLORS.length]}"></span>${esc(s.name)}</span>`).join('')}</div>`;
-}
-
-function movingAverage(values, k) {
-  return values.map((_, i) => {
-    if (i < k - 1) return null;
-    const win = values.slice(i - k + 1, i + 1);
-    return win.reduce((s, v) => s + v, 0) / k;
-  });
-}
-
-const _monthShort = m => { const [y, mo] = m.split('-'); return ['janv', 'févr', 'mars', 'avr', 'mai', 'juin', 'juil', 'août', 'sept', 'oct', 'nov', 'déc'][+mo - 1] + ' ' + y.slice(2); };
-
-// ===================== RÉTROSPECTIVE ANNUELLE (v2026.10.24-04) =====================
-// Une année d'écoute et de collection sur une page : total de scrobbles, tops albums /
-// artistes / morceaux (mêmes appels et même cache que la vue Tops — fetchTops sur l'année
-// civile), nouveaux artistes (absents du top de l'année précédente), albums les plus écoutés
-// non possédés, et côté collection : albums ajoutés à MusicBee (added_at, nouveau champ tiré du
-// « Date Added » du XML), ventes, évolution de la valeur, entrées wishlist. Export PNG d'une
-// carte résumé (texte uniquement — les pochettes externes « tachent » le canvas).
-let _retroYear = null;
-let _retroLoading = false;
-let _retroTotals = {}; // { year: totalScrobbles }
-
-function retroYearRange(y) {
-  return { period: 'range', from: Math.floor(Date.UTC(y, 0, 1) / 1000), to: Math.floor(Date.UTC(y + 1, 0, 1) / 1000) - 1, key: 'y' + y, label: String(y) };
-}
-
-function initRetroView() {
-  const sel = document.getElementById('retro-year');
-  if (sel && !sel.options.length) {
-    const now = new Date().getFullYear();
-    let h = '';
-    for (let y = now; y >= 2002; y--) h += `<option value="${y}">${y}${y === now ? ' (en cours)' : ''}</option>`;
-    sel.innerHTML = h;
-    sel.value = String(new Date().getMonth() >= 10 ? now : now - 1); // nov./déc. → année en cours
-  }
-  loadRetro();
-}
-
-async function loadRetro(force) {
-  const y = parseInt(document.getElementById('retro-year')?.value || new Date().getFullYear() - 1, 10);
-  _retroYear = y;
-  const el = document.getElementById('retro-content');
-  if (!el) return;
-  if (!getListenBrainzUser()) { el.innerHTML = '<div class="empty">Renseigne ton utilisateur ListenBrainz dans Import / Export d’abord.</div>'; return; }
-  if (_retroLoading) return;
-  const range = retroYearRange(y), prev = retroYearRange(y - 1);
-  const need = [['albums', range], ['artists', range], ['tracks', range], ['artists', prev]]
-    .filter(([t, r]) => force || !_topsCache[t + '|' + r.key]);
-  const status = document.getElementById('retro-status');
-  if (need.length || force || _retroTotals[y] == null) {
-    _retroLoading = true;
-    el.innerHTML = '<div class="empty"><div class="empty-icon">⏳</div>Chargement de l’année depuis ListenBrainz…</div>';
-    try {
-      if (force || _retroTotals[y] == null) {
-        // Une seule récupération des écoutes de l'année, réutilisée ensuite par les 3 tops
-        const ls = await lbFetchListensRange(range.from, range.to, (p, n) => { if (status) status.textContent = `Écoutes ${range.label} : page ${p} — ${n.toLocaleString('fr-FR')}…`; });
-        _retroTotals[y] = ls.length;
-      }
-      for (let i = 0; i < need.length; i++) {
-        const [t, r] = need[i];
-        if (status) status.textContent = `Chargement ${i + 1}/${need.length} — ${t === 'albums' ? 'albums' : t === 'artists' ? 'artistes' : 'morceaux'} ${r.label}…`;
-        const res = await fetchTops(t, r, (k, nn) => { if (status) status.textContent = `Chargement ${i + 1}/${need.length} — ${r.label}, page ${k} — ${nn.toLocaleString('fr-FR')} écoutes…`; });
-        _topsCache[t + '|' + r.key] = { ...res, fetchedAt: Date.now() };
-      }
-    } catch (e) {
-      el.innerHTML = `<div class="empty"><div class="empty-icon">⚠️</div>Erreur last.fm : ${esc(e.message || String(e))}</div>`;
-      _retroLoading = false;
-      if (status) status.textContent = '';
-      return;
-    }
-    _retroLoading = false;
-    if (status) status.textContent = '';
-    if (_retroYear !== y) { loadRetro(); return; }
-  }
-  renderRetro();
-}
-
-function computeRetro(y) {
-  const range = retroYearRange(y);
-  const wishKeys = new Set(wishlist.map(w => normalizeKey(w.artist, w.album)));
-  const get = (t, key) => (_topsCache[t + '|' + key]?.items || []);
-  const albumsY = get('albums', range.key).map(it => topsEnrich('albums', it, wishKeys));
-  const artistsY = get('artists', range.key).map(it => topsEnrich('artists', it, wishKeys));
-  const tracksY = get('tracks', range.key).map(it => topsEnrich('tracks', it, wishKeys));
-  const prevArtists = new Set(get('artists', 'y' + (y - 1)).map(a => normalizeKey(a.artist, '')));
-  const newArtists = prevArtists.size ? artistsY.filter(a => !prevArtists.has(normalizeKey(a.artist, ''))) : [];
-  const inYear = iso => iso && String(iso).slice(0, 4) === String(y);
-  const added = albums.filter(a => inYear(a.added_at)).sort((a, b) => (a.added_at || '').localeCompare(b.added_at || ''));
-  const sales = salesLog.filter(s => inYear(s.soldAt));
-  const mv = marketValueHistory.filter(p => p.month.startsWith(String(y)));
-  const wishAdded = wishlist.filter(w => w.addedAt && new Date(w.addedAt).getFullYear() === y);
-  return {
-    y, total: _retroTotals[y] || 0,
-    albumsY, artistsY, tracksY, newArtists, prevKnown: prevArtists.size > 0,
-    unownedTop: albumsY.filter(a => !a.owned).slice(0, 10),
-    ownedShare: albumsY.length ? albumsY.slice(0, 50).filter(a => a.owned).length / Math.min(50, albumsY.length) : 0,
-    added, sales, salesTotal: sales.reduce((t, s) => t + (s.price || 0), 0),
-    mvStart: mv[0], mvEnd: mv[mv.length - 1], wishAdded,
-  };
-}
-
-function renderRetro() {
-  const el = document.getElementById('retro-content');
-  if (!el || _retroYear == null) return;
-  const R = computeRetro(_retroYear);
-  const fmtN = n => (n || 0).toLocaleString('fr-FR');
-  const eur = n => (n || 0).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 });
-  const stat = (v, l) => `<div class="stat-card"><div class="stat-val" style="font-size:22px">${v}</div><div class="stat-label">${l}</div></div>`;
-  const cover = r => r.owned?.cover_url ? albumAvatar(r.owned) : r.image ? `<img src="${escAttr(r.image)}" alt="" loading="lazy" referrerpolicy="no-referrer" style="width:100%;height:100%;object-fit:cover" onerror="this.remove()">` : initials(r.artist);
-  const topList = (rows, kind, nShow = 10) => rows.slice(0, nShow).map((r, i) => `
-    <div style="display:flex;align-items:center;gap:10px;padding:5px 0;border-bottom:1px solid var(--border)">
-      <span style="font-family:var(--mono);color:var(--text3);width:20px;text-align:right">${i + 1}</span>
-      ${kind !== 'artists' ? `<div class="artist-avatar" style="width:34px;height:34px">${cover(r)}</div>` : ''}
-      <div style="flex:1;min-width:0">
-        <div style="font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${kind === 'artists' ? artistLink(r.artist) : esc(r.name)}</div>
-        ${kind !== 'artists' ? `<div style="font-size:11px;color:var(--text3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(r.artist)}${r.owned && !r.owned.isolated ? ' · <span style="color:var(--accent)">possédé</span>' : ''}</div>` : `<div style="font-size:11px;color:var(--text3)">${r.ownedCount ? r.ownedCount + ' album(s) possédé(s)' : 'aucun album possédé'}${r.genre ? ' · ' + esc(r.genre.split(',')[0]) : ''}</div>`}
-      </div>
-      <span style="font-family:var(--mono);font-size:12px;color:var(--accent)">${fmtN(r.plays)}</span>
-    </div>`).join('') || '<div style="font-size:12px;color:var(--text3);padding:6px 0">Aucune donnée.</div>';
-  const card = (title, body, extra = '') => `<div class="card" style="flex:1 1 320px;min-width:280px"><h3 style="font-size:14px;margin-bottom:8px">${title}</h3>${body}${extra}</div>`;
-
-  const top1 = R.albumsY[0], topA = R.artistsY[0];
-  const hero = `<div class="card" style="margin-bottom:14px;background:linear-gradient(135deg,var(--accent-dim),var(--bg2))">
-    <div style="font-size:13px;color:var(--text2)">Ton année ${R.y} en musique</div>
-    <div style="font-size:30px;font-weight:600;margin:4px 0">${fmtN(R.total)} écoutes</div>
-    <div style="font-size:13px;color:var(--text2)">${top1 ? `Album de l’année : <strong>${esc(top1.name)}</strong> — ${esc(top1.artist)} (${fmtN(top1.plays)} écoutes)` : ''}${topA ? `<br>Artiste de l’année : <strong>${esc(topA.artist)}</strong> (${fmtN(topA.plays)} écoutes)` : ''}</div>
-  </div>`;
-  const stats = `<div class="stats-row" style="margin-bottom:14px">
-    ${stat(fmtN(R.artistsY.length) + (R.artistsY.length >= TOPS_FETCH_LIMIT ? '+' : ''), 'artistes écoutés')}
-    ${stat(fmtN(R.albumsY.length) + (R.albumsY.length >= TOPS_FETCH_LIMIT ? '+' : ''), 'albums écoutés')}
-    ${stat(R.prevKnown ? fmtN(R.newArtists.length) : '–', 'nouveaux artistes vs ' + (R.y - 1))}
-    ${stat(Math.round(R.ownedShare * 100) + ' %', 'du top 50 albums possédé')}
-    ${stat(fmtN(R.added.length), 'albums ajoutés à MusicBee')}
-  </div>`;
-  const collection = `
-    <div style="font-size:13px;line-height:1.9">
-      <div>📥 <strong>${fmtN(R.added.length)}</strong> album(s) ajouté(s) à la bibliothèque${R.added.length ? ` — ${R.added.slice(-3).reverse().map(a => esc(a.album)).join(', ')}${R.added.length > 3 ? '…' : ''}` : ''}</div>
-      <div>💰 <strong>${fmtN(R.sales.length)}</strong> vente(s)${R.sales.length ? ` — ${eur(R.salesTotal)} encaissés` : ''}</div>
-      <div>🎯 <strong>${fmtN(R.wishAdded.length)}</strong> album(s) ajouté(s) à la wishlist</div>
-      <div>📈 Valeur estimée : ${R.mvStart && R.mvEnd ? `${eur(R.mvStart.total)} (${_monthShort(R.mvStart.month)}) → <strong>${eur(R.mvEnd.total)}</strong> (${_monthShort(R.mvEnd.month)})` : '<span style="color:var(--text3)">pas d’historique cette année</span>'}</div>
-    </div>
-    ${R.added.length ? '' : '<div style="font-size:11px;color:var(--text3);margin-top:6px">Les dates d’ajout viennent du « Date Added » du XML MusicBee : réimporte le XML une fois pour les renseigner.</div>'}`;
-  el.innerHTML = hero + stats +
-    `<div style="display:flex;flex-wrap:wrap;gap:14px">
-      ${card('💿 Top albums', topList(R.albumsY, 'albums'))}
-      ${card('🎤 Top artistes', topList(R.artistsY, 'artists'))}
-      ${card('🎵 Top morceaux', topList(R.tracksY, 'tracks'))}
-      ${card('🌱 Découvertes — nouveaux artistes', R.prevKnown ? topList(R.newArtists, 'artists') : '<div style="font-size:12px;color:var(--text3)">Top de l’année précédente indisponible.</div>')}
-      ${card('🛒 Très écoutés, pas encore possédés', topList(R.unownedTop, 'albums'),
-        R.unownedTop.length ? `<button class="btn btn-sm" style="margin-top:8px" onclick="retroWishlistUnowned()">🎯 Tout ajouter à la wishlist</button>` : '')}
-      ${card('📀 Côté collection', collection)}
-    </div>`;
-}
-
-function retroWishlistUnowned() {
-  const R = computeRetro(_retroYear);
-  let n = 0;
-  R.unownedTop.forEach(r => {
-    if (wishlist.some(w => normalizeKey(w.artist, w.album) === normalizeKey(r.artist, r.name))) return;
-    const rym = lookupRym(r.artist, r.name) || lookupRym(cleanDiscogsArtist(r.artist), r.name);
-    wishlist.push({ id: uid(), artist: r.artist, album: r.name, year: rym?.year || '', source: 'lastfm', prio: 'mid', plays: r.plays || 0, rymRating: rym?.rating || 0, notes: `Rétrospective ${_retroYear}`, addedAt: Date.now() });
-    n++;
-  });
-  saveToStorage(); updateNavBadges(); renderRetro();
-  toast(`${n} album(s) ajouté(s) à la wishlist`);
-}
-
-// Carte PNG 1080×1350 (format portrait réseaux sociaux), texte uniquement
-function buildRetroSvg(R) {
-  const W = 1080, H = 1350;
-  const e = s => esc(String(s || '')).replace(/"/g, '&quot;');
-  const cut = (s, n) => { s = String(s || ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
-  const light = currentTheme() === 'light';
-  const bg = light ? '#f4f3ef' : '#0e0e0f', fg = light ? '#1c1c22' : '#e8e8ec', muted = light ? '#85858f' : '#7a7a8a', acc = light ? '#4a7300' : '#c8f064';
-  let t = `<rect width="${W}" height="${H}" fill="${bg}"/>`;
-  t += `<text x="80" y="130" font-size="34" fill="${muted}" font-family="sans-serif">Discothèque · rétrospective</text>`;
-  t += `<text x="80" y="230" font-size="110" font-weight="700" fill="${acc}" font-family="sans-serif">${R.y}</text>`;
-  t += `<text x="80" y="310" font-size="54" font-weight="600" fill="${fg}" font-family="sans-serif">${e((R.total || 0).toLocaleString('fr-FR'))} écoutes</text>`;
-  const col = (x, title, rows, label) => {
-    let s = `<text x="${x}" y="420" font-size="32" font-weight="600" fill="${acc}" font-family="sans-serif">${e(title)}</text>`;
-    rows.slice(0, 5).forEach((r, i) => {
-      const yy = 480 + i * 92;
-      s += `<text x="${x}" y="${yy}" font-size="30" fill="${fg}" font-family="sans-serif"><tspan fill="${muted}">${i + 1}. </tspan>${e(cut(label(r)[0], 26))}</text>`;
-      s += `<text x="${x + 38}" y="${yy + 36}" font-size="24" fill="${muted}" font-family="sans-serif">${e(cut(label(r)[1], 32))}</text>`;
-    });
-    return s;
-  };
-  t += col(80, 'Albums', R.albumsY, r => [r.name, `${r.artist} · ${r.plays} écoutes`]);
-  t += col(580, 'Artistes', R.artistsY, r => [r.artist, `${r.plays} écoutes`]);
-  const facts = [
-    R.prevKnown ? `${R.newArtists.length} nouveaux artistes` : '',
-    `${R.added.length} albums ajoutés`,
-    R.sales.length ? `${R.sales.length} ventes · ${Math.round(R.salesTotal)} €` : '',
-    `${Math.round(R.ownedShare * 100)} % du top 50 possédé`,
-  ].filter(Boolean);
-  facts.forEach((f, i) => { t += `<text x="80" y="${1000 + i * 60}" font-size="34" fill="${fg}" font-family="sans-serif">• ${e(f)}</text>`; });
-  t += `<text x="80" y="${H - 60}" font-size="24" fill="${muted}" font-family="sans-serif">last.fm · ${e(_lastfmUser || '')}</text>`;
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${t}</svg>`;
-}
-
-function exportRetroImage() {
-  if (_retroYear == null) return;
-  const svg = buildRetroSvg(computeRetro(_retroYear));
-  const img = new Image();
-  const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
-  img.onload = () => {
-    const c = document.createElement('canvas');
-    c.width = 1080; c.height = 1350;
-    c.getContext('2d').drawImage(img, 0, 0);
-    URL.revokeObjectURL(url);
-    c.toBlob(b => {
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(b);
-      a.download = `retrospective-${_retroYear}.png`;
-      a.click();
-      toast('Image de la rétrospective téléchargée ✓');
-    }, 'image/png');
-  };
-  img.onerror = () => { URL.revokeObjectURL(url); download(`retrospective-${_retroYear}.svg`, svg, 'image/svg+xml'); toast('PNG indisponible — image SVG téléchargée à la place', 'warn'); };
-  img.src = url;
-}
-
-// ===================== TOPS : COMPARAISON À LA PÉRIODE PRÉCÉDENTE (v2026.10.24-04) =====================
-// Option « Comparer » : récupère aussi la période de même durée juste avant (7 j → les 7 j
-// d'avant, année → année précédente, mois → mois précédent) et affiche l'évolution de rang
-// (↑ / ↓ / = / 🆕) + les entrées sorties du classement. Les périodes glissantes précédentes
-// passent par les charts hebdomadaires (plage libre puis repli semaine par semaine), donc
-// approximatives à la semaine près ; les périodes civiles partagent le cache de la vue Tops.
-function topsCompareOn() { return !!document.getElementById('tops-compare')?.checked; }
-
-function topsPrevRange(range) {
-  const days = { '7day': 7, '1month': 30, '3month': 90, '6month': 180, '12month': 365 }[range.period];
-  if (days) {
-    const now = Math.floor(Date.now() / 86400000) * 86400; // arrondi au jour → clé de cache stable dans la journée
-    return { period: 'range', from: now - 2 * days * 86400, to: now - days * 86400, key: `prev-${range.period}-${now}`, label: `${days} j précédents` };
-  }
-  if (range.key?.startsWith('y')) { const y = +range.key.slice(1) - 1; return retroYearRange(y); }
-  if (range.key?.startsWith('m')) {
-    const [y, m] = range.key.slice(1).split('-').map(Number);
-    const py = m === 1 ? y - 1 : y, pm = m === 1 ? 12 : m - 1;
-    return { period: 'range', from: Math.floor(Date.UTC(py, pm - 1, 1) / 1000), to: Math.floor(Date.UTC(py, pm, 1) / 1000) - 1, key: `m${py}-${pm}`, label: new Date(Date.UTC(py, pm - 1, 15)).toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' }) };
-  }
-  return null; // « depuis le début » : rien à comparer
-}
-
-async function ensureTopsPrev() {
-  if (!topsCompareOn()) return null;
-  const prev = topsPrevRange(topsRange());
-  if (!prev) return null;
-  const ck = _topsType + '|' + prev.key;
-  if (_topsCache[ck]) return _topsCache[ck];
-  const status = document.getElementById('tops-status');
-  if (status) status.textContent = `Comparaison : chargement de ${prev.label}…`;
-  try {
-    const res = await fetchTops(_topsType, prev, (p, n) => { if (status) status.textContent = `Comparaison : ${prev.label}, page ${p} — ${n.toLocaleString('fr-FR')} écoutes…`; });
-    _topsCache[ck] = { ...res, fetchedAt: Date.now() };
-  } catch (e) { toast('Comparaison indisponible : ' + (e.message || e), 'warn'); return null; }
-  return _topsCache[ck];
-}
-
-function topsPrevRanks() {
-  if (!topsCompareOn()) return null;
-  const prev = topsPrevRange(topsRange());
-  const c = prev && _topsCache[_topsType + '|' + prev.key];
-  if (!c) return null;
-  const m = new Map();
-  c.items.forEach((it, i) => { const k = normalizeKey(it.artist, _topsType === 'artists' ? '' : it.name); if (!m.has(k)) m.set(k, i + 1); });
-  return { map: m, items: c.items, label: prev.label };
-}
-
-function rankDeltaBadge(rank, prevRank) {
-  if (prevRank == null) return '<span title="Absent de la période précédente" style="font-size:10px;color:var(--amber);font-weight:600">🆕</span>';
-  const d = prevRank - rank;
-  if (d > 0) return `<span title="Rang précédent : ${prevRank}" style="font-family:var(--mono);font-size:10px;color:var(--accent)">▲${d}</span>`;
-  if (d < 0) return `<span title="Rang précédent : ${prevRank}" style="font-family:var(--mono);font-size:10px;color:var(--red)">▼${-d}</span>`;
-  return `<span title="Même rang" style="font-family:var(--mono);font-size:10px;color:var(--text3)">=</span>`;
-}
-
-function onTopsCompareChange() {
-  try { localStorage.setItem('terant_tops_compare', topsCompareOn() ? '1' : ''); } catch (e) {}
-  ensureTopsPrev().then(() => renderTops());
-}
-
-// ===================== ALBUMS ÉCOUTÉS À MOITIÉ (v2026.10.24-04) =====================
-// Croise la tracklist MusicBee d'un album possédé avec les écoutes last.fm par morceau
-// (_lastfmTrackCounts, tous albums confondus pour tolérer les variations de tag album) : un
-// album écouté (≥ 5 écoutes) dont la moitié des pistes ou moins a déjà été scrobblée est
-// probablement connu par ses singles seulement — à écouter en entier avant de le noter.
-const HALF_MIN_TRACKS = 4, HALF_MIN_PLAYS = 5, HALF_MAX_RATIO = 0.5;
-
-function computeHalfListened() {
-  if (_cache.halfListened) return _cache.halfListened;
-  const lf = getLfExactMap();
-  if (!lf.size) return (_cache.halfListened = []);
-  const heard = (artists, title) => {
-    const tn = normalizeKey('', title).replace('|||', '');
-    for (const ar of artists) for (const av of artistVariants(ar)) if ((lf.get(av + '|||' + tn) || 0) > 0) return true;
-    return false;
-  };
-  const rows = [];
-  ownedAlbumsForCovers().forEach(a => {
-    if ((a.plays || 0) < HALF_MIN_PLAYS) return;
-    const tl = (albumTracksCache[a.id] || []).filter(t => t.source === 'musicbee' && t.title);
-    const uniq = [...new Map(tl.map(t => [normalizeKey('', t.title), t])).values()];
-    if (uniq.length < HALF_MIN_TRACKS) return;
-    const unheard = uniq.filter(t => !heard([a.artist, t.trackArtist].filter(Boolean), t.title));
-    const ratio = (uniq.length - unheard.length) / uniq.length;
-    if (ratio <= HALF_MAX_RATIO) rows.push({ a, total: uniq.length, heard: uniq.length - unheard.length, ratio, unheard: unheard.map(t => t.title) });
-  });
-  rows.sort((x, y) => x.ratio - y.ratio || (y.a.plays || 0) - (x.a.plays || 0));
-  return (_cache.halfListened = rows);
-}
-
-function renderAuditHalfListened() {
-  const el = document.getElementById('audit-half-list');
-  if (!el) return;
-  const rows = computeHalfListened();
-  const ctr = document.getElementById('audit-half-counter');
-  if (ctr) ctr.textContent = Object.keys(_lastfmTrackCounts || {}).length
-    ? `${rows.length} album(s) écoutés ≥ ${HALF_MIN_PLAYS} fois dont ≤ ${Math.round(HALF_MAX_RATIO * 100)} % des pistes ont été scrobblées`
-    : 'Écoutes par morceau non chargées — lance « 🎵 Sync morceaux » dans Import / Export.';
-  el.innerHTML = rows.slice(0, 100).map(r => `
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid var(--border);cursor:pointer" onclick="editAlbum('${sid(r.a.id)}')" title="Jamais scrobblées : ${escAttr(r.unheard.slice(0, 10).join(' · '))}${r.unheard.length > 10 ? ' …' : ''}">
-      <div style="min-width:0"><div style="font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(r.a.album)}</div><div style="font-size:11px;color:var(--text3)">${esc(r.a.artist)} · ${(r.a.plays || 0).toLocaleString('fr-FR')} écoutes</div></div>
-      <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
-        <div style="width:60px;height:5px;background:var(--bg4);border-radius:3px;overflow:hidden"><div style="height:100%;width:${Math.round(r.ratio * 100)}%;background:var(--amber)"></div></div>
-        <span style="font-family:var(--mono);font-size:12px;color:var(--amber)">${r.heard}/${r.total}</span>
-        <button class="btn btn-xs" onclick="event.stopPropagation();openYouTubeMusicForAlbumId('${sid(r.a.id)}')" title="Écouter l'album en entier">▶️</button>
-      </div>
-    </div>`).join('') || '<div class="empty" style="padding:16px"><div class="empty-icon">✅</div>Aucun album écouté à moitié.</div>';
-}
-
-// ===================== EMPLACEMENT PHYSIQUE (v2026.10.24-04) =====================
-// a.location (texte libre : « Étagère 3 », « Boîte jazz »…) pour retrouver un CD. Saisi dans la
-// fiche album (avec suggestions des emplacements existants), en masse depuis la sélection
-// multiple (« 📍 Ranger… »), filtrable en Collection, affiché sur les lignes et la mosaïque.
-// Persisté via une colonne `location` (IndexedDB : aucune migration).
-function locationsList() {
-  return [...new Set(albums.map(a => (a.location || '').trim()).filter(Boolean))].sort((x, y) => x.localeCompare(y, 'fr', { numeric: true }));
-}
-
-function updateLocationFilterAndList() {
-  const locs = locationsList();
-  const sel = document.getElementById('filter-location');
-  if (sel) {
-    const cur = sel.value;
-    sel.innerHTML = '<option value="">📍 Tous emplacements</option><option value="__none">Sans emplacement</option>' +
-      locs.map(l => `<option value="${escAttr(l)}" ${l === cur ? 'selected' : ''}>${esc(l)}</option>`).join('');
-    if (cur === '__none') sel.value = '__none';
-    sel.style.display = locs.length ? '' : 'none';
-  }
-  const dl = document.getElementById('location-list');
-  if (dl) dl.innerHTML = locs.map(l => `<option value="${escAttr(l)}">`).join('');
-}
-
-function bulkSetLocation() {
-  if (!selectedAlbumIds.size) return;
-  updateLocationFilterAndList();
-  const raw = prompt(`Emplacement pour ${selectedAlbumIds.size} album(s) (vide = retirer l'emplacement) :\n\nExistants : ${locationsList().join(', ') || '—'}`, '');
-  if (raw === null) return;
-  const loc = raw.trim();
-  const before = [];
-  selectedAlbumIds.forEach(id => {
-    const a = albums.find(x => x.id === id || x.id === String(id));
-    if (!a) return;
-    before.push([a, a.location]);
-    if (loc) a.location = loc; else delete a.location;
-  });
-  saveToStorage(); renderAlbums(); renderDiscographie(); clearAlbumSelection();
-  toastUndo(`${before.length} album(s) ${loc ? 'rangé(s) dans « ' + loc + ' »' : 'sans emplacement'}`, () => {
-    before.forEach(([a, l]) => { if (l) a.location = l; else delete a.location; });
-    saveToStorage(); renderAlbums(); renderDiscographie();
-  });
-}
-
-// ===================== STOCK QUI VIEILLIT (v2026.10.24-04) =====================
-// a.added_at = plus ancien « Date Added » des pistes de l'album dans le XML MusicBee (rempli au
-// prochain réimport XML). Pour un album en Stock, c'est la date d'arrivée dans la bibliothèque →
-// ancienneté affichée sur le badge 📦, tri « Ancienneté en stock » en Collection, et rappel dans
-// la Session notation.
-function ageDays(iso) { return iso ? Math.floor((Date.now() - new Date(iso + (iso.length === 10 ? 'T12:00:00' : '')).getTime()) / 86400000) : null; }
-function fmtAge(days) {
-  if (days == null) return '';
-  if (days < 14) return days + ' j';
-  if (days < 61) return Math.round(days / 7) + ' sem.';
-  if (days < 730) return Math.round(days / 30.4) + ' mois';
-  return (days / 365.25).toFixed(1).replace('.', ',').replace(',0', '') + ' ans';
-}
-function isInStock(a) { return (a.folders || []).includes('stock') || a.primaryFolder === 'stock'; }
-function stockAgeBadge(a) {
-  const d = ageDays(a.added_at);
-  if (d == null) return '📦 Stock';
-  return `📦 Stock · ${fmtAge(d)}`;
-}
-
-// ===================== 🔁 À REDÉCOUVRIR (v2026.10.24-05) =====================
-// 4e onglet de la vue Tops : albums POSSÉDÉS et appréciés (note perso ≥ 4★, ou sans note perso
-// mais RYM ≥ 3,8) qui n'apparaissent PAS dans les albums écoutés sur last.fm pendant la période
-// choisie (3, 6 ou 12 derniers mois). Pas besoin de « date de dernière écoute » par album :
-// l'ensemble des albums écoutés sur la période suffit (user.gettopalbums, 1 000 par page, jusqu'à
-// 5 pages), donc quelques appels au lieu de rejouer tout l'historique des scrobbles.
-const REDISCOVER_PERIODS = ['3month', '6month', '12month'];
-const REDISCOVER_MIN_NOTE = 4, REDISCOVER_MIN_RYM = 3.8, REDISCOVER_MIN_PLAYS = 3;
-
-function rediscoverPeriod() {
-  const p = document.getElementById('tops-period')?.value || '12month';
-  return REDISCOVER_PERIODS.includes(p) ? p : '12month';
-}
-
-// v2026.12.08-02 : albums écoutés sur la période, agrégés depuis les écoutes ListenBrainz
-// (user.getTopAlbums de last.fm exige désormais un abonnement Pro).
-async function fetchAllTopAlbums(period, onProgress) {
-  const res = await fetchTops('albums', { period }, onProgress);
-  return res.items;
-}
-
-async function loadRediscover(force) {
-  const el = document.getElementById('tops-list');
-  if (!el) return;
-  const period = rediscoverPeriod();
-  const ck = 'rediscover|' + period;
-  if (!force && _topsCache[ck]) { renderRediscover(); return; }
-  if (_topsLoading) return;
-  _topsLoading = true;
-  const status = document.getElementById('tops-status');
-  el.innerHTML = '<div class="empty"><div class="empty-icon">⏳</div>Chargement des albums écoutés récemment…</div>';
-  try {
-    const items = await fetchAllTopAlbums(period, (p, n) => { if (status) status.textContent = `Écoutes ListenBrainz de la période : page ${p} — ${n.toLocaleString('fr-FR')}…`; });
-    _topsCache[ck] = { items, fetchedAt: Date.now(), source: 'top' };
-  } catch (e) {
-    el.innerHTML = `<div class="empty"><div class="empty-icon">⚠️</div>Erreur last.fm : ${esc(e.message || String(e))}</div>`;
-    _topsLoading = false;
-    return;
-  }
-  _topsLoading = false;
-  if (_topsType === 'rediscover') renderRediscover();
-}
-
-function computeRediscover(period) {
-  const cached = _topsCache['rediscover|' + period];
-  if (!cached) return null;
-  const idx = topsIndexes();
-  const recent = new Set();
-  cached.items.forEach(it => { const a = _topsLookup(idx.albumByKey, it.artist, it.name); if (a) recent.add(a.id); });
-  const rows = [];
-  ownedAlbumsForCovers().forEach(a => {
-    if (recent.has(a.id) || (a.plays || 0) < REDISCOVER_MIN_PLAYS) return;
-    const rym = lookupRym(a.artist, a.album, a.id) || lookupRym(cleanDiscogsArtist(a.artist), a.album, a.id);
-    const liked = (a.note || 0) >= REDISCOVER_MIN_NOTE || (!a.note && (rym?.rating || 0) >= REDISCOVER_MIN_RYM);
-    if (!liked) return;
-    rows.push({ a, rym: rym?.rating || 0, score: (a.note || rym?.rating || 0) });
-  });
-  rows.sort((x, y) => y.score - x.score || (y.a.plays || 0) - (x.a.plays || 0));
-  return { rows, recentCount: cached.items.length, fetchedAt: cached.fetchedAt };
-}
-
-function renderRediscover() {
-  const el = document.getElementById('tops-list');
-  if (!el) return;
-  const period = rediscoverPeriod();
-  const R = computeRediscover(period);
-  if (!R) { loadRediscover(); return; }
-  const label = { '3month': '3 mois', '6month': '6 mois', '12month': '12 mois' }[period];
-  const genreF = (document.getElementById('tops-filter-genre')?.value || '').toLowerCase();
-  const yMin = parseInt(document.getElementById('tops-filter-ymin')?.value || '', 10);
-  const yMax = parseInt(document.getElementById('tops-filter-ymax')?.value || '', 10);
-  const qArtist = (document.getElementById('tops-filter-artist')?.value || '').toLowerCase().trim();
-  const qTitle = (document.getElementById('tops-filter-title')?.value || '').toLowerCase().trim();
-  const limit = parseInt(document.getElementById('tops-limit')?.value || '50', 10);
-  const rows = R.rows.filter(({ a }) => {
-    if (qArtist && !(a.artist || '').toLowerCase().includes(qArtist)) return false;
-    if (qTitle && !(a.album || '').toLowerCase().includes(qTitle)) return false;
-    if (genreF && !(a.genre || '').toLowerCase().includes(genreF)) return false;
-    const y = originalYearOf(a);
-    if (!isNaN(yMin) && !(y >= yMin)) return false;
-    if (!isNaN(yMax) && !(y <= yMax)) return false;
-    return true;
-  });
-  const status = document.getElementById('tops-status');
-  const sel = document.getElementById('tops-period');
-  if (status) status.textContent = `${rows.length} album(s) possédé(s) noté(s) ≥ ${REDISCOVER_MIN_NOTE}★ (ou RYM ≥ ${REDISCOVER_MIN_RYM}) et pas écoutés depuis ${label}`
-    + ` · ${R.recentCount.toLocaleString('fr-FR')} albums écoutés sur la période`
-    + (sel && !REDISCOVER_PERIODS.includes(sel.value) ? ' · période ramenée à 12 mois (choisir 3, 6 ou 12 mois)' : '');
-  if (!rows.length) { el.innerHTML = '<div class="empty"><div class="empty-icon">✅</div>Rien à redécouvrir : tous tes albums préférés ont été écoutés récemment.</div>'; return; }
-  el.innerHTML = rows.slice(0, limit).map(({ a, rym }) => `
-    <div style="${TOPS_ROW_CSS}cursor:pointer" onclick="editAlbum('${sid(a.id)}')" onmouseover="this.style.borderColor='var(--border2)'" onmouseout="this.style.borderColor='var(--border)'">
-      <div class="artist-avatar" style="width:40px;height:40px">${albumAvatar(a)}</div>
-      <div style="flex:1;min-width:0">
-        <div style="font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(a.album)}</div>
-        <div style="font-size:12px;color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${artistLink(a.artist)} <span style="color:var(--text3)">· ${[originalYearOf(a) || '', (a.genre || '').split(/[;,]/)[0]].filter(Boolean).map(esc).join(' · ')}</span></div>
-        <div style="display:flex;gap:6px;margin-top:3px;align-items:center;font-family:var(--mono);font-size:11px;color:var(--text3)">
-          ${a.note ? `<span style="color:var(--accent)">${a.note.toFixed(1)}★</span>` : ''}${rym ? `<span style="color:var(--amber)">RYM ${rym.toFixed(2)}</span>` : ''}
-          <span>${(a.plays || 0).toLocaleString('fr-FR')} écoutes au total</span>
-          ${(a.cd || a.has_cd) ? '<span class="badge badge-cd">CD</span>' : ''}${(a.tags || []).map(t => `<span class="badge badge-stock">🏷 ${esc(t)}</span>`).join('')}
-        </div>
-      </div>
-      <div style="display:flex;gap:4px;flex-shrink:0" onclick="event.stopPropagation()">
-        <button class="btn btn-sm" onclick="openYouTubeMusicForAlbumId('${sid(a.id)}')" title="Écouter sur YouTube Music">▶️</button>
-        ${searchMenuBtn(a.artist, a.album)}
-      </div>
-    </div>`).join('') + (rows.length > limit ? `<div style="text-align:center;color:var(--text3);font-size:12px;padding:10px">… ${rows.length - limit} autre(s)</div>` : '');
-}
-
-// ===================== 🏷️ ÉTIQUETTES PERSO (v2026.10.24-05) =====================
-// a.tags = ['à faire écouter', 'soirée', 'à ripper'…] : listes libres, sans hiérarchie. Saisie
-// dans la fiche album (séparées par des virgules, étiquettes existantes cliquables), étiquetage
-// en masse depuis la sélection multiple (« tag » ajoute, « -tag » retire), filtre en Collection,
-// affichage sur les lignes, la mosaïque, la Session notation et l'export hors ligne.
-// Persisté via une colonne JSON `tags` (IndexedDB : aucune migration).
-function normalizeTags(arr) {
-  const seen = new Map();
-  (arr || []).forEach(t => { const v = String(t || '').trim().replace(/\s+/g, ' '); if (v && !seen.has(v.toLowerCase())) seen.set(v.toLowerCase(), v); });
-  return [...seen.values()];
-}
-function parseTagsInput(s) { return normalizeTags(String(s || '').split(',')); }
-
-function tagsWithCounts() {
-  const m = new Map();
-  albums.forEach(a => (a.tags || []).forEach(t => m.set(t, (m.get(t) || 0) + 1)));
-  return [...m.entries()].sort((x, y) => x[0].localeCompare(y[0], 'fr'));
-}
-
-function tagChips(a, small) {
-  return (a.tags || []).map(t => `<span class="badge badge-stock" style="${small ? 'font-size:9px;' : ''}color:var(--blue);border-color:rgba(96,184,255,0.3)">🏷 ${esc(t)}</span>`).join('');
-}
-
-function updateTagFilter() {
-  const sel = document.getElementById('filter-tag');
-  if (!sel) return;
-  const tags = tagsWithCounts();
-  const cur = sel.value;
-  sel.innerHTML = '<option value="">🏷 Toutes étiquettes</option><option value="__none">Sans étiquette</option>' +
-    tags.map(([t, n]) => `<option value="${escAttr(t)}" ${t === cur ? 'selected' : ''}>${esc(t)} (${n})</option>`).join('');
-  if (cur === '__none') sel.value = '__none';
-  sel.style.display = tags.length ? '' : 'none';
-}
-
-function renderTagSuggestions() {
-  const box = document.getElementById('f-tags-suggest');
-  const inp = document.getElementById('f-tags');
-  if (!box || !inp) return;
-  const current = new Set(parseTagsInput(inp.value).map(t => t.toLowerCase()));
-  box.innerHTML = tagsWithCounts().filter(([t]) => !current.has(t.toLowerCase())).slice(0, 30)
-    .map(([t]) => `<button type="button" class="btn btn-xs" onclick="addTagToInput(unsid('${sid(t)}'))">+ ${esc(t)}</button>`).join('');
-}
-function addTagToInput(t) {
-  const inp = document.getElementById('f-tags');
-  if (!inp) return;
-  inp.value = parseTagsInput(inp.value).concat(t).join(', ');
-  renderTagSuggestions();
-}
-
-function bulkTag() {
-  if (!selectedAlbumIds.size) return;
-  const existing = tagsWithCounts().map(e => e[0]).join(', ') || '—';
-  const raw = prompt(`Étiquette pour ${selectedAlbumIds.size} album(s) :\n• « nom » pour l'ajouter\n• « -nom » pour la retirer\n\nExistantes : ${existing}`, '');
-  if (raw === null || !raw.trim()) return;
-  const remove = raw.trim().startsWith('-');
-  const tag = raw.trim().replace(/^-\s*/, '');
-  if (!tag) return;
-  const before = [];
-  selectedAlbumIds.forEach(id => {
-    const a = albums.find(x => x.id === id || x.id === String(id));
-    if (!a) return;
-    before.push([a, a.tags ? [...a.tags] : undefined]);
-    const t = remove ? (a.tags || []).filter(x => x.toLowerCase() !== tag.toLowerCase()) : normalizeTags([...(a.tags || []), tag]);
-    if (t.length) a.tags = t; else delete a.tags;
-  });
-  saveToStorage(); renderAlbums(); renderDiscographie(); clearAlbumSelection();
-  toastUndo(`${before.length} album(s) ${remove ? 'sans' : 'étiqueté(s)'} « ${tag} »`, () => {
-    before.forEach(([a, t]) => { if (t) a.tags = t; else delete a.tags; });
-    saveToStorage(); renderAlbums(); renderDiscographie();
-  });
-}
-
-// ===================== FICHE ALBUM EN PANNEAU LATÉRAL + ← / → (v2026.10.24-05) =====================
-// La fiche album s'ouvre en panneau à droite (styles dans theme.css) et permet de passer à
-// l'album précédent / suivant de la liste affichée (Collection ou Discographie, mêmes filtres et
-// tri) avec les boutons ‹ › ou les flèches du clavier (hors champ de saisie). Si des
-// modifications n'ont pas été enregistrées, on demande avant de changer d'album.
-let _albumNav = null; // { ids, source }
-let _albumFormSnap = '';
-
-function albumNavFromActiveView() {
-  const active = SECTIONS.find(s => document.getElementById('sec-' + s)?.classList.contains('active'));
-  try {
-    if (active === 'albums') return { ids: sortedAlbums(filteredAlbums()).map(a => a.id), source: 'Collection' };
-    if (active === 'discographie') return { ids: discoFilteredList().map(a => a.id), source: 'Discographie' };
-  } catch (e) { console.warn('Navigation fiche : liste indisponible', e); }
-  return null;
-}
-
-function albumFormSnapshot() {
-  const m = document.querySelector('#modal-album .modal');
-  if (!m) return '';
-  return JSON.stringify([...m.querySelectorAll('input,select,textarea')].map(el => el.type === 'checkbox' ? el.checked : el.value)) + '|' + _modalNote;
-}
-
-function renderAlbumNavBar(realId) {
-  const bar = document.getElementById('album-nav');
-  if (!bar) return;
-  const i = _albumNav ? _albumNav.ids.findIndex(x => String(x) === String(realId)) : -1;
-  if (!_albumNav || i < 0 || _albumNav.ids.length < 2) { bar.style.display = 'none'; return; }
-  bar.style.display = 'flex';
-  bar.innerHTML = `<button class="btn btn-sm" onclick="albumNavGo(-1)" ${i === 0 ? 'disabled' : ''} title="Album précédent (←)">‹</button>
-    <span style="font-family:var(--mono);font-size:11px;color:var(--text3)">${i + 1} / ${_albumNav.ids.length.toLocaleString('fr-FR')} · ${esc(_albumNav.source)}</span>
-    <button class="btn btn-sm" onclick="albumNavGo(1)" ${i === _albumNav.ids.length - 1 ? 'disabled' : ''} title="Album suivant (→)">›</button>`;
-}
-
-function albumNavGo(delta) {
-  if (!_albumNav) return;
-  const cur = document.getElementById('edit-id')?.value;
-  const i = _albumNav.ids.findIndex(x => String(x) === String(cur));
-  const next = _albumNav.ids[i + delta];
-  if (i < 0 || next == null) return;
-  if (albumFormSnapshot() !== _albumFormSnap) {
-    if (confirm('Enregistrer les modifications de cet album avant de passer au suivant ?\n\nOK = enregistrer · Annuler = abandonner les modifications')) saveAlbum();
-  }
-  const keep = _albumNav;
-  editAlbum(sid(next));
-  _albumNav = keep;
-  renderAlbumNavBar(next);
-}
-
-document.addEventListener('keydown', e => {
-  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-  if (!document.getElementById('modal-album')?.classList.contains('open')) return;
-  const tag = (e.target?.tagName || '').toLowerCase();
-  if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return;
-  e.preventDefault();
-  albumNavGo(e.key === 'ArrowLeft' ? -1 : 1);
-});
-
-// ===================== MISE EN PAGE MOBILE (v2026.10.24-05) =====================
-// Styles dans theme.css (@media max-width: 760px). Ici : menu latéral repliable (bouton ☰ de la
-// topbar, fond cliquable pour refermer, refermé automatiquement à chaque navigation) et vue
-// mosaïque par défaut en Collection / Discographie sur petit écran tant qu'aucun choix n'a été
-// mémorisé (les tableaux de 9-11 colonnes sont illisibles en largeur téléphone).
-function isNarrowScreen() { return !!(window.matchMedia && window.matchMedia('(max-width: 760px)').matches); }
-function toggleSidebar(force) {
-  const open = force != null ? force : !document.body.classList.contains('sidebar-open');
-  document.body.classList.toggle('sidebar-open', open);
-}
-(function () {
-  try {
-    if (isNarrowScreen() && !localStorage.getItem(VIEW_MODE_LS_KEY)) _viewMode = { collection: 'grid', discographie: 'grid' };
-  } catch (e) {}
-})();
 
 // ===================== PWA — ENREGISTREMENT DU SERVICE WORKER =====================
 // Todo section 11 : « PWA installable (manifest + service worker minimal) pour un accès
