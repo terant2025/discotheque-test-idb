@@ -4926,11 +4926,14 @@ async function importMusicBeeXML(input) {
         const stockGenre = genre || '';
         if (!stockArtist && !stockAlbum) return;
         const key = normalizeKey(stockArtist, stockAlbum);
+        const stockRating = parseRating(num(d, 'Album Rating'));
         const prevStock = stockAlbums.find(s => normalizeKey(s.artist, s.album) === key);
         if (!prevStock) {
-          stockAlbums.push({ artist: stockArtist, album: stockAlbum, year: stockYear, genre: stockGenre, format: flac ? 'flac' : mp3 ? 'mp3' : 'autre', dateAdded: dateAdded || '' });
-        } else if (dateAdded && (!prevStock.dateAdded || dateAdded < prevStock.dateAdded)) {
-          prevStock.dateAdded = dateAdded;
+          stockAlbums.push({ artist: stockArtist, album: stockAlbum, year: stockYear, genre: stockGenre, format: flac ? 'flac' : mp3 ? 'mp3' : 'autre', dateAdded: dateAdded || '', albumRating: stockRating });
+        } else {
+          if (dateAdded && (!prevStock.dateAdded || dateAdded < prevStock.dateAdded)) prevStock.dateAdded = dateAdded;
+          // 1er "Album Rating" non nul rencontré, comme pour les autres dossiers
+          if (stockRating && !prevStock.albumRating) prevStock.albumRating = stockRating;
         }
         // Les pistes stock sont collectées par importMusicBeeTracklists (tous dossiers)
       } else if (folder === 'isolated') {
@@ -5101,6 +5104,10 @@ async function importMusicBeeXML(input) {
     // détecter les albums qui avaient 'ok'/'discographie' lors d'un import précédent mais qui
     // ont disparu de l'export courant (retagués hors scope, déplacés, etc. — cf. fix ci-dessous).
     const touchedAlbumIds = new Set();
+    // Notes d'album reprises du XML : compteur affiché en fin d'import, et fiches déjà notées
+    // depuis un dossier hors Stock (prioritaires si l'album a aussi une copie en Stock).
+    let notesUpdated = 0;
+    const notedFromMain = new Set();
 	Object.values(grouped).forEach(g => {
       if (!g.artist && !g.album) return;
       // Lookup par clés exactes (mêmes que l'index)
@@ -5209,7 +5216,11 @@ async function importMusicBeeXML(input) {
         // maître de la donnée MusicBee/Discogs (synchros avec leurs propres BDD).
         if (g.genre && !isManualField(existing, 'genre')) { existing.genre = g.genre; setProvenance(existing, 'genre', 'musicbee'); }
         const newNote = g.albumRating;
-        if (newNote) existing.note = newNote;
+        if (newNote) {
+          if (existing.note !== newNote) notesUpdated++;
+          existing.note = newNote;
+          notedFromMain.add(existing);
+        }
         if (fmt) existing.format = fmt;
         // Mettre à jour compat flags
         existing.flac    = existing.format === 'flac';
@@ -5346,6 +5357,14 @@ async function importMusicBeeXML(input) {
     albums.forEach(a => {
       if (a.folders) a.folders = a.folders.filter(f => f !== 'stock');
     });
+    // Note d'album du Stock : même règle que les autres dossiers (le XML MusicBee fait foi, une
+    // note absente du XML n'efface rien). Jusqu'à v2026.12.27-01 le tag "Album Rating" des
+    // fichiers en Stock n'était jamais lu.
+    const applyStockRating = (a, s) => {
+      if (!s.albumRating || notedFromMain.has(a)) return;
+      if (a.note !== s.albumRating) notesUpdated++;
+      a.note = s.albumRating;
+    };
     // Réintégrer depuis XML stockAlbums
     stockAlbums.forEach(s => {
       const k = normalizeKey(s.artist, s.album);
@@ -5367,6 +5386,7 @@ async function importMusicBeeXML(input) {
         if (!ex.folders) ex.folders = [];
         if (!ex.folders.includes('stock')) ex.folders.push('stock');
         if (s.dateAdded && (!ex.added_at || s.dateAdded < ex.added_at)) ex.added_at = s.dateAdded;
+        applyStockRating(ex, s);
         if (meta.note && !ex.note) ex.note = meta.note;
         if (meta.notes && !ex.notes) ex.notes = meta.notes;
       } else {
@@ -5378,6 +5398,7 @@ async function importMusicBeeXML(input) {
           if (!dupCheck.folders) dupCheck.folders = [];
           if (!dupCheck.folders.includes('stock')) dupCheck.folders.push('stock');
           if (s.dateAdded && (!dupCheck.added_at || s.dateAdded < dupCheck.added_at)) dupCheck.added_at = s.dateAdded;
+          applyStockRating(dupCheck, s);
           if (meta.note && !dupCheck.note) dupCheck.note = meta.note;
           if (meta.notes && !dupCheck.notes) dupCheck.notes = meta.notes;
           return;
@@ -5388,7 +5409,7 @@ async function importMusicBeeXML(input) {
           year:    s.year || '', genre: s.genre || '',
           folders: ['stock'],
           has_cd:  false, format: s.format || 'flac',
-          note:    meta.note, notes: meta.notes,
+          note:    s.albumRating || meta.note, notes: meta.notes,
           plays:   0, isCompilation: false,
           cd: false, flac: s.format==='flac', mp3: s.format==='mp3', digital: false,
           okFolder: false, forSale: false, primaryFolder: 'stock',
@@ -5418,6 +5439,7 @@ async function importMusicBeeXML(input) {
     const parts = [];
     if (albumsAdded || albumsUpdated) parts.push(`${albumsAdded} albums ajoutés, ${albumsUpdated} mis à jour`);
     if (orphansCleaned) parts.push(`${orphansCleaned} retiré(s) de Ok/Discographie`);
+    if (notesUpdated) parts.push(`${notesUpdated} note(s) d'album mise(s) à jour`);
     parts.push(`${trackDelta} morceaux isolés`);
     parts.push(`${stockDelta} en stock`);
 
