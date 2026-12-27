@@ -99,6 +99,7 @@
 <!-- APP_VERSION: v2026.07.25-03 — Valeur estimée Discogs dans Discographie + Vendre, détection des liens Discogs cassés. Demandé par Antoine : "je voudrais que la discographie fasse apparaître la valeur estimée discogs, notamment les articles dans la liste vente, je veux identifier les articles sans estimation pour vérifier que le lien discogs n'est pas erroné". Nouvelle colonne "Valeur DC" (discogsValueCell(), partagée) dans Discographie ET l'onglet Vendre (qui n'affichait jusqu'ici aucune donnée de valorisation) : montant si a.marketplace_price connu, badge cliquable "⚠️ Sans estimation" si discogsId présent mais jamais estimé (déclenche fetchSingleMarketplaceEstimate() — un fetch immédiat pour cet album précis, feedback direct en cas d'échec avec l'ID en cause, permet de confirmer tout de suite si le discogsId est cassé sans attendre le prochain passage du batch général), "–" neutre si pas de discogsId du tout. 2 nouveaux filtres dans le sélecteur Discographie : "💸 À vendre" (les articles forSale étaient jusqu'ici entièrement exclus de la vue Discographie — invisibles, donc leur valeur ne s'y voyait jamais) et "⚠️ Sans estimation Discogs" (tout CD avec discogsId et sans marketplace_price, à vendre ou non, pour l'audit demandé). Export CSV (Discographie + Vendre) mis à jour avec la colonne Valeur DC en conséquence. -->
 <!-- APP_VERSION: v2026.07.25-04 — Prix Discogs dans l'export offline, estimation en masse pour Ok + Wishlist. Demandé par Antoine : "est-ce qu'on pourrait inclure les prix dans l'export html, aller chercher les prix mini haut médian discogs pour tous les albums dans OK et wishlist". Clarifié avec Antoine au préalable : l'API Discogs officielle documentée n'expose que le prix le plus bas (/marketplace/stats, lowest_price/num_for_sale) — le "Low/Median/High" des pages Discogs.com vient de l'historique des ventes, une fonctionnalité web only non exposée par l'API (confirmé par le staff Discogs sur leur propre forum) ; décision d'Antoine : rester sur le prix le plus bas officiel plutôt que l'endpoint non documenté /marketplace/search. Nouveau : fetchOkMarketplaceStats() (bouton dédié dans l'onglet Ok, même fonction/cadence que le batch général de Valeur collection mais scopé aux CD du dossier Ok) et fetchWishlistMarketplaceEstimates() (bouton dédié Wishlist, décision d'Antoine : recherche automatique par artiste/album via searchDiscogs() — même branche Edge Function "discogs_search" que "IDs manquants" — puis fetchMarketplaceStats() sur le 1er résultat ; approximatif, pressage non garanti, marqué marketplace_price_approx et affiché avec un préfixe "≈" partout où le prix apparaît, wishlistValueCell() dédiée en plus de discogsValueCell()). Colonne "Valeur DC" ajoutée aux onglets Ok et Wishlist (+ export CSV des deux). Export offline Android : nouveaux champs price/priceCurrency/priceApprox sur les entrées owned et wishlist (pas sur discover, qui n'a pas de discogsId), nouveau badge "💰" (préfixé "≈" si approximatif) et tri "Tri : Prix". -->
 <!-- APP_VERSION: v2026.07.25-06 — "last.fm albums" : filtre RYM opérateur+valeur, sélection multiple + actions en masse. Demandé par Antoine, après clarification (il pensait initialement à un champ de note qui n'a jamais existé sur cet onglet — en réalité il voulait le même sélecteur de filtre RYM qu'en Collection, opérateur logique + valeur, plutôt qu'une liste de seuils fixes, PLUS la sélection multiple déjà présente sur "last.fm morceaux" mais absente ici). (1) filter-missing-rym (select à seuils fixes : "RYM ≥ 4.0", "RYM ≤ 2.5"...) remplacé par la paire filter-missing-rym-op/filter-missing-rym-val — même widget exact que Collection (onNoteOpChange()/matchNoteFilter(), zéro nouvelle logique de filtrage à écrire), permet n'importe quel opérateur (≥/>/=/≤/∅/✓) avec n'importe quelle valeur au lieu des 5 seuils pré-définis. (2) Sélection multiple ajoutée sur les cartes (jusqu'ici uniquement sur le tableau "last.fm morceaux", v2026.07.12-11) : case à cocher par carte + "Sélectionner tout (page courante)" + barre d'actions (🚫 Ignorer, 👂 À écouter, 🎯 Wishlist, Annuler la sélection), même sémantique toggle que les boutons individuels existants. selectedMissingKeys (clé = normalizeKey(artiste,album), même raisonnement que selectedMissingTrackKeys : computeMissing() n'a pas d'id stable, une clé texte survit à un changement de filtre/tri). 🔗 Associer et ▶️ YouTube restent individuels (non batchables), comme sur "last.fm morceaux". -->
+<!-- APP_VERSION: v2026.12.27-02 — Nouvelle vue « 🖼️ Infographie » (demandée par Antoine) : génère des images PNG à publier (post 4:5, story 9:16 ou carrousel) à partir d'une liste d'albums notés, avec pochettes et étoiles. Liste remplie depuis la collection, les notes RYM ou les albums cochés dans la Collection, puis modifiable ou remplaçable par une liste collée « Artiste - Album (note) ». Pochettes cherchées sur Deezer puis iTunes (artiste + titre identiques), repli sur celle de la collection, remplaçables d'un clic. Nouveau fichier infographie.js (à déployer avec les autres, ajouté au cache du service worker) ; styles dans theme.css. Ne modifie jamais la collection. -->
 <!-- APP_VERSION: v2026.12.27-01 — Correctif import XML MusicBee : la note d'album (tag "Album Rating") des albums en Stock n'était jamais lue — une note posée ou modifiée dans MusicBee n'arrivait donc pas dans l'app tant que l'album restait dans !_00_stock. Même règle désormais que les autres dossiers : le XML fait foi, une note absente du XML n'efface rien ; si l'album a aussi une copie hors Stock, c'est la note de celle-ci qui prime. Le message de fin d'import affiche le nombre de notes d'album mises à jour. -->
 <!-- APP_VERSION: v2026.12.10-01 — Correctif « 🆔 MBID ListenBrainz » incrémental : ne lisait qu'UNE page de 1 000 écoutes (count=1000&min_ts=…, puis done=true forcé) — le reste était ignoré, voire définitivement sauté si la date de sync avançait. syncListenBrainz() pagine désormais à rebours (max_ts) dans les deux modes et s'arrête dès que la date du dernier enrichissement est atteinte. Progression incrémentale calculée sur la période écoulée depuis le dernier passage (au lieu du total LB de tout l'historique, le « 1 000 / 306 900 » trompeur). Pause en incrémental : plus de checkpoint écrit (il aurait été proposé à tort au passage complet suivant). Compteurs d'écoutes non concernés (« 🔄 Sync écoutes », déjà paginé correctement). -->
 <!-- APP_VERSION: v2026.12.08-06 — Import de l'export CSV RYM (tairanteuh-music-export.csv), qui porte la date de parution. importRYM() réécrit et rebranché (il n'avait plus de bouton) : note sur 10 → /2, fusion avec rymData au lieu de remplacement (l'export fait foi pour note / année / possession / identifiant), entités HTML décodées, albums possédés non notés conservés, possession « o » → type de support. Nouveau bouton « 📂 Export CSV RYM » dans la carte RYM. Sur le fichier d'Antoine : 8 294 lignes, toutes datées, dont 1 246 parues en 2026. -->
@@ -217,6 +218,9 @@
   <div class="nav-item" onclick="nav('retro')">
     <span class="nav-icon">🗓️</span> Rétrospective
   </div>
+  <div class="nav-item" onclick="nav('infographie')">
+    <span class="nav-icon">🖼️</span> Infographie
+  </div>
   <div class="nav-item" onclick="nav('ratesession')">
     <span class="nav-icon">🎯</span> Session notation
     <span class="nav-badge warn" id="nav-ratesession-count">0</span>
@@ -268,7 +272,7 @@
     <span class="topbar-title" id="topbar-title">Albums</span>
     <span class="topbar-sep">›</span>
     <span id="topbar-sub" style="font-size:12px;color:var(--text3)">Ma collection</span>
-    <span id="app-version" title="Version déployée — sert à vérifier que le dernier fichier a bien été poussé" style="font-family:var(--mono);font-size:10px;color:var(--text3);border:1px solid var(--border);border-radius:4px;padding:2px 6px;margin-left:8px">v2026.12.27-01</span>
+    <span id="app-version" title="Version déployée — sert à vérifier que le dernier fichier a bien été poussé" style="font-family:var(--mono);font-size:10px;color:var(--text3);border:1px solid var(--border);border-radius:4px;padding:2px 6px;margin-left:8px">v2026.12.27-02</span>
     <button class="btn btn-sm" id="theme-toggle" onclick="toggleTheme()" title="Basculer thème clair / sombre" style="margin-left:6px;padding:2px 7px">☀️</button>
     <div class="spacer"></div>
     <div class="search-wrap">
@@ -392,6 +396,7 @@
       <div id="bulk-actions-bar" style="display:none;align-items:center;gap:8px;background:var(--bg3);border:1px solid var(--border);border-radius:var(--radius);padding:8px 12px;margin-bottom:10px;flex-wrap:wrap">
         <span id="bulk-actions-count" style="font-size:12px;color:var(--text2);font-family:var(--mono)"></span>
         <button class="btn btn-sm" onclick="bulkAddToWishlist()" title="Ajouter les albums sélectionnés à la wishlist">🎯 Wishlist</button>
+        <button class="btn btn-sm" onclick="openInfographieSelection()" title="Créer une image à publier avec les albums sélectionnés">🖼️ Infographie</button>
         <button class="btn btn-sm" onclick="bulkMarkForSale()" title="Marquer les albums sélectionnés comme à vendre">💸 Marquer à vendre</button>
         <button class="btn btn-sm" onclick="bulkUnmarkOk()" title="Retirer les albums sélectionnés du dossier Ok">✅ Retirer de Ok</button>
         <button class="btn btn-sm" onclick="bulkSetLocation()" title="Définir l'emplacement physique des albums sélectionnés">📍 Ranger…</button>
@@ -609,6 +614,7 @@
       <div id="bulk-actions-bar-disco" style="display:none;align-items:center;gap:8px;background:var(--bg3);border:1px solid var(--border);border-radius:var(--radius);padding:8px 12px;margin-bottom:10px;flex-wrap:wrap">
         <span id="bulk-actions-count-disco" style="font-size:12px;color:var(--text2);font-family:var(--mono)"></span>
         <button class="btn btn-sm" onclick="bulkAddToWishlist()" title="Ajouter les albums sélectionnés à la wishlist">🎯 Wishlist</button>
+        <button class="btn btn-sm" onclick="openInfographieSelection()" title="Créer une image à publier avec les albums sélectionnés">🖼️ Infographie</button>
         <button class="btn btn-sm" onclick="bulkMarkForSale()" title="Marquer les albums sélectionnés comme à vendre">💸 Marquer à vendre</button>
         <button class="btn btn-sm" onclick="bulkUnmarkOk()" title="Retirer les albums sélectionnés du dossier Ok">✅ Retirer de Ok</button>
         <button class="btn btn-sm" onclick="bulkSetLocation()" title="Définir l'emplacement physique des albums sélectionnés">📍 Ranger…</button>
@@ -1181,6 +1187,49 @@
         <div class="toolbar-right"><button class="btn btn-sm btn-accent" onclick="exportRetroImage()" title="Carte résumé 1080×1350 à partager">🖼️ Exporter l’image</button></div>
       </div>
       <div id="retro-content"></div>
+    </div>
+
+    <!-- ==================== INFOGRAPHIE (infographie.js) ==================== -->
+    <div class="section" id="sec-infographie">
+      <div class="infog">
+        <div class="infog-form">
+          <fieldset><legend>Remplir la liste</legend>
+            <label>Source<select id="infog-src" onchange="infog.onSrc()"><option value="col">Ma collection</option><option value="rym">Tous mes albums notés sur RYM</option><option value="sel">Albums cochés dans la Collection</option></select></label>
+            <label>Note utilisée<select id="infog-note"><option value="mb">Note perso (MusicBee)</option><option value="rym">RYM</option><option value="dc">Discogs</option></select></label>
+            <div class="infog-row" id="infog-crit">
+              <label>Parution de<input id="infog-y1" type="text" inputmode="numeric" maxlength="4"></label>
+              <label>à<input id="infog-y2" type="text" inputmode="numeric" maxlength="4"></label>
+              <label>Note min.<input id="infog-min" type="number" min="0" max="5" step="0.5" value="3.5"></label>
+            </div>
+            <div class="infog-row"><label>Nombre max.<input id="infog-max" type="number" min="1" max="100" value="24"></label>
+            <button class="btn btn-accent" type="button" onclick="infog.fill()">Remplir</button></div>
+          </fieldset>
+          <label>Albums, dans l'ordre d'affichage<textarea id="infog-list" rows="12" spellcheck="false" placeholder="Artiste - Album (4,5)"></textarea></label>
+          <p class="infog-hint">Une ligne par album. Modifie, réordonne ou colle ta propre liste. Sans note entre parenthèses, la note connue de l'app est reprise.</p>
+          <p class="infog-err" id="infog-bad" role="status"></p>
+          <label>Titre<input id="infog-title" type="text"></label>
+          <label>Sous-titre<input id="infog-sub" type="text"></label>
+          <label>Signature<input id="infog-sign" type="text" placeholder="@toncompte"></label>
+          <label>Couleurs<select id="infog-theme"></select></label>
+        </div>
+        <div class="infog-view">
+          <div class="toolbar">
+            <span id="infog-formats"><button class="covers-filter-btn" type="button" data-f="post" onclick="infog.setFormat('post')">Post 4:5</button> <button class="covers-filter-btn" type="button" data-f="story" onclick="infog.setFormat('story')">Story 9:16</button> <button class="covers-filter-btn" type="button" data-f="carousel" onclick="infog.setFormat('carousel')">Carrousel</button></span>
+            <div class="toolbar-right"><button class="btn btn-sm" type="button" id="infog-share" onclick="infog.share()">Partager</button> <button class="btn btn-sm btn-accent" type="button" id="infog-save" onclick="infog.saveAll()">⬇ Télécharger</button></div>
+          </div>
+          <p class="infog-hint" id="infog-status" role="status"></p>
+          <p class="infog-err" id="infog-warn" role="status"></p>
+          <div id="infog-pages"></div>
+        </div>
+      </div>
+      <dialog id="infog-dlg" aria-labelledby="infog-dlg-title">
+        <h3 id="infog-dlg-title"></h3>
+        <div id="infog-cands"></div>
+        <label>Image de ton appareil<input type="file" id="infog-file" accept="image/*" style="display:block" onchange="this.files[0] && infog.useFile(this.files[0])"></label>
+        <div class="infog-row"><label>Adresse d'une image<input id="infog-url" type="text" placeholder="https://"></label><button class="btn" type="button" onclick="document.getElementById('infog-url').value.trim() && infog.usePick(document.getElementById('infog-url').value.trim())">Utiliser</button></div>
+        <p class="infog-err" id="infog-dlg-err" role="alert"></p>
+        <button class="btn" type="button" onclick="infog.close()">Fermer</button>
+      </dialog>
     </div>
 
     <!-- ==================== ALL TRACKS ==================== -->
@@ -2633,5 +2682,6 @@
 <div class="toast" id="toast"></div>
 
 <script src="app.js"></script>
+<script src="infographie.js"></script>
 </body>
 </html>

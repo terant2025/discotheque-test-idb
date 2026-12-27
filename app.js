@@ -1823,8 +1823,8 @@ function albumAvatar(album) {
 const SECTIONS = ['albums', 'discographie', 'wishlist',
   'all-tracks', 'album-tracks', 'tracks', 'track-wishlist',
   'missing', 'missing-tracks', 'rym', 'ratesession', 'artistview', 'artistlinks', 'marketvalue', 'loans', 'notestoreport', 'insights', 'import',
-  'ok-albums', 'forsale', 'stock', 'tops', 'retro'];
-function nav(id) {
+  'ok-albums', 'forsale', 'stock', 'tops', 'retro', 'infographie'];
+function nav(id, arg) {
   if (document.body.classList.contains('sidebar-open')) toggleSidebar(false);
   SECTIONS.forEach(s => {
     document.getElementById('sec-' + s).classList.toggle('active', s === id);
@@ -1839,7 +1839,7 @@ function nav(id) {
     tracks: 'Morceaux isolés', 'track-wishlist': 'Wishlist morceaux',
     missing: 'last.fm — Albums', 'missing-tracks': 'last.fm — Morceaux',
     rym: 'RateYourMusic',
-    ratesession: 'Session notation', tops: 'Tops', retro: 'Rétrospective', forsale: 'Ventes', artistview: 'Vue Artiste', artistlinks: 'Artistes similaires', marketvalue: 'Valeur collection', loans: 'Prêts en cours', notestoreport: 'Notes à reporter', insights: 'Insights', import: 'Import / Export'
+    ratesession: 'Session notation', tops: 'Tops', retro: 'Rétrospective', infographie: 'Infographie', forsale: 'Ventes', artistview: 'Vue Artiste', artistlinks: 'Artistes similaires', marketvalue: 'Valeur collection', loans: 'Prêts en cours', notestoreport: 'Notes à reporter', insights: 'Insights', import: 'Import / Export'
   };
   const subs = {
     albums: 'Ma collection complète', discographie: 'CDs Discogs vs fichiers MusicBee',
@@ -1851,6 +1851,7 @@ function nav(id) {
     ratesession: 'Un album ou morceau non noté à la fois, ordre aléatoire (albums possédés jamais écoutés inclus)',
     tops: 'Les plus écoutés sur une période (last.fm), croisés avec ta collection',
     retro: 'Une année d’écoute et de collection sur une page',
+    infographie: 'Une liste d’albums notés en image, prête à publier',
     forsale: 'Albums à vendre et journal des ventes',
     artistview: 'Discographie MusicBrainz complète — possédés et manquants, notes et écoutes rapatriées',
     artistlinks: 'Crédits MusicBrainz croisés avec ta collection',
@@ -1876,6 +1877,7 @@ function nav(id) {
   if (id === 'ratesession') initRatingSession();
   if (id === 'tops') initTopsView();
   if (id === 'retro') initRetroView();
+  if (id === 'infographie') initInfographie(arg); // infographie.js
   if (id === 'forsale') setForSaleTab(_forSaleTab);
   if (id === 'import') { renderAssocReview(); renderMissingIds(); updateNavBadges(); renderStorageStatus(); }
   if (id === 'artistview') renderArtistView();
@@ -18437,6 +18439,7 @@ const GS_COMMANDS = [
   { icon: '📈', label: `Tops : année ${new Date().getFullYear() - 1}`, kw: 'tops année an classement plus écoutés', run: () => openTopsPreset('albums', 'year', new Date().getFullYear() - 1) },
   { icon: '🔁', label: 'À redécouvrir', kw: 'redécouvrir réécouter oubliés favoris', run: () => { nav('tops'); setTopsType('rediscover'); } },
   { icon: '🗓️', label: 'Rétrospective annuelle', kw: 'rétrospective bilan année wrapped', run: () => nav('retro') },
+  { icon: '🖼️', label: 'Créer une infographie', kw: 'infographie image partager réseaux sociaux instagram pochettes liste', run: () => nav('infographie') },
   { icon: '🎧', label: 'Albums écoutés à moitié', kw: 'audit moitié pistes écouter entier', run: () => { nav('import'); switchImportTab('audit'); } },
   { icon: '🎤', label: 'Tops artistes : 12 derniers mois', kw: 'tops artistes classement', run: () => openTopsPreset('artists', '12month') },
   { icon: '🎯', label: 'Session notation', kw: 'notation noter session', run: () => nav('ratesession') },
