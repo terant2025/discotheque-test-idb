@@ -16,7 +16,7 @@
 // ⚠️ CACHE_VERSION à incrémenter à CHAQUE déploiement (même convention manuelle que
 // APP_VERSION dans index.html) — sinon les anciens visiteurs restent bloqués sur le shell mis
 // en cache précédemment tant qu'ils n'ont pas fermé tous les onglets de l'app.
-const CACHE_VERSION = 'v2026.12.28-04';
+const CACHE_VERSION = 'v2026.12.28-06';
 const CACHE_NAME = `discotheque-shell-${CACHE_VERSION}`;
 
 const SHELL_FILES = [
@@ -26,6 +26,8 @@ const SHELL_FILES = [
   './styles.css',
   './theme.css',
   './manifest.json',
+  './mobile.html',
+  './mobile.webmanifest',
   './icon-192.png',
   './icon-512.png',
   './icon-512-maskable.png',

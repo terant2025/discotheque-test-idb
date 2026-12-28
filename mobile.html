@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>À noter</title>
+<!-- Mini-app mobile de Discothèque (v2026.12.28-06) : charger le fichier créé sur le PC, noter, exporter.
+     Autonome (ni app.js ni styles.css). Données : base IndexedDB « terant_mobile ». Notes : même journal
+     localStorage que la grande app (terant_notes_log_v1), donc même historique sur un même appareil. -->
+<link rel="manifest" href="mobile.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#0e0e0f" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f4f3ef" media="(prefers-color-scheme: light)">
+<style>
+:root { color-scheme: light dark;
+  --bg: light-dark(#f4f3ef, #0e0e0f); --panel: light-dark(#fff, #1a1a1d); --line: light-dark(#d9d5cc, #2e2e34);
+  --ink: light-dark(#1c1c22, #e8e8ec); --soft: light-dark(#54545e, #a2a2b0); --off: light-dark(#c3beb2, #45454e);
+  --accent: light-dark(#4a7300, #c8f064); --on-accent: light-dark(#fff, #14180a); --star: light-dark(#b87400, #ffc060); }
+* { box-sizing: border-box; min-width: 0; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.35 'DM Sans', system-ui, sans-serif; padding-bottom: calc(76px + env(safe-area-inset-bottom)); overflow-x: clip; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; touch-action: manipulation; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+[hidden] { display: none !important; }
+header { position: sticky; top: 0; z-index: 2; background: var(--bg); border-bottom: 1px solid var(--line); padding: calc(10px + env(safe-area-inset-top)) 16px 10px; display: grid; gap: 10px; }
+nav { display: grid; grid-template-columns: repeat(4, 1fr); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 3px; }
+nav button { border: 0; background: none; border-radius: 7px; min-height: 46px; padding: 2px; font-size: 14px; line-height: 1.2; color: var(--soft); }
+nav small { display: block; font-size: 13px; font-weight: 400; pointer-events: none; }
+nav button[aria-pressed=true] { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.filters { display: flex; flex-wrap: wrap; gap: 8px; }
+.filters input { flex: 1 1 100%; } .filters select { flex: 1; }
+.filters input, .filters select, dialog input { height: 42px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); padding: 0 10px; width: 100%; }
+button:disabled { opacity: .45; }
+main { padding: 0 16px; }
+.hint { color: var(--soft); font-size: 14px; margin: 12px 0 4px; }
+.item { border-bottom: 1px solid var(--line); }
+.row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; min-height: 64px; padding: 6px 0; }
+.what { text-align: left; background: none; border: 0; padding: 4px 0; display: block; width: 100%; }
+.what b { display: block; font-weight: 600; overflow-wrap: anywhere; }
+.what span { display: block; font-size: 14px; color: var(--soft); overflow-wrap: anywhere; }
+.what .pl { color: var(--accent); }
+.stars { display: flex; }
+.stars button { width: 32px; height: 44px; border: 0; background: none; padding: 0; font-size: 27px; line-height: 44px; color: var(--off); }
+.stars .on { color: var(--star); }
+.stars .half { background: linear-gradient(90deg, var(--star) 50%, var(--off) 50%); -webkit-background-clip: text; background-clip: text; color: transparent; }
+/* Consultation : collection et wishlist, lecture seule */
+.ref { padding: 10px 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; }
+.ref b { font-weight: 600; overflow-wrap: anywhere; } .ref span { font-size: 14px; color: var(--soft); overflow-wrap: anywhere; }
+.ref .tag { font-size: 13px; font-weight: 600; text-align: right; color: var(--ink); white-space: nowrap; } .ref .tag.w { color: var(--accent); }
+.ref .n { text-align: right; color: var(--star); white-space: nowrap; }
+.ref .x { grid-column: 1 / -1; }
+.tracks { list-style: none; margin: 0 0 12px; padding: 2px 0 2px 12px; border-left: 2px solid var(--line); }
+.tracks li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; font-size: 14px; min-height: 46px; }
+.day { font-size: 14px; color: var(--soft); font-weight: 500; margin: 22px 0 6px; }
+.day::first-letter { text-transform: uppercase; }
+.group { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 4px 12px; margin-bottom: 10px; }
+.group h3 { font-size: 15px; margin: 8px 0; display: flex; justify-content: space-between; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.group h3 button { font-size: 13px; font-weight: 500; flex: none; border: 1px solid var(--line); background: none; border-radius: 7px; min-height: 36px; padding: 0 10px; }
+.group label { display: flex; align-items: center; gap: 12px; min-height: 46px; border-top: 1px solid var(--line); font-size: 15px; }
+.group label span { flex: 1; overflow-wrap: anywhere; }
+.group input { width: 22px; height: 22px; accent-color: var(--accent); flex: none; }
+.group small { color: var(--soft); display: block; }
+.group .done span, .group .done b { color: var(--soft); text-decoration: line-through; }
+.switch { display: flex; gap: 8px; margin: 14px 0 0; flex-wrap: wrap; }
+.pill { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; min-height: 42px; padding: 0 14px; font-size: 14px; }
+.pill[aria-pressed=true] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.empty { padding: 48px 0; color: var(--soft); max-width: 34em; }
+.empty h2 { color: var(--ink); font-size: 24px; line-height: 1.15; margin: 0 0 14px; }
+.empty ol { padding-left: 1.2em; margin: 0 0 22px; } .empty li { margin-bottom: 8px; }
+footer { position: fixed; inset: auto 0 0; z-index: 2; background: var(--bg); border-top: 1px solid var(--line); display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); }
+footer button, .go { min-height: 48px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); font-size: 15px; font-weight: 500; }
+.go { background: var(--accent); color: var(--on-accent); border-color: transparent; font-weight: 600; padding: 0 20px; }
+dialog { border: 1px solid var(--line); border-radius: 14px; background: var(--bg); color: var(--ink); width: min(440px, calc(100vw - 32px)); padding: 20px; }
+dialog::backdrop { background: rgb(0 0 0 / .55); }
+dialog h2 { margin: 0 0 8px; font-size: 20px; } dialog p { margin: 0 0 14px; font-size: 15px; color: var(--soft); }
+dialog a { color: var(--accent); } dialog label { font-size: 14px; display: block; margin-bottom: 12px; }
+dialog .btns { display: grid; gap: 8px; }
+#toast { position: fixed; left: 16px; right: 16px; bottom: calc(84px + env(safe-area-inset-bottom)); z-index: 3; background: var(--ink); color: var(--bg); border-radius: 10px; padding: 12px 14px; font-size: 15px; }
+@media (min-width: 720px) { header, main, footer { padding-left: max(16px, calc(50vw - 340px)); padding-right: max(16px, calc(50vw - 340px)); } }
+</style>
+</head>
+<body>
+<header>
+  <nav aria-label="Vues">
+    <button id="tab-albums" data-tab="albums">Albums</button>
+    <button id="tab-tracks" data-tab="tracks">Morceaux</button>
+    <button id="tab-done" data-tab="done">Notées</button>
+    <button id="tab-lib" data-tab="lib">Chercher</button>
+  </nav>
+  <div class="filters" id="filters">
+    <input id="q" type="search" placeholder="Artiste ou titre" aria-label="Chercher un artiste ou un titre" autocomplete="off">
+    <select id="where" aria-label="Où chercher"><option value="">Collection et wishlist</option><option value="c">Collection</option><option value="cd">CD possédés</option><option value="w">Wishlist</option></select>
+    <select id="folder" aria-label="Dossier"><option value="">Tous les dossiers</option><option value="discographie">Discographie</option><option value="stock">Stock</option><option value="ok">Ok</option><option value="cd">CD</option></select>
+    <select id="sort" aria-label="Tri"><option value="plays">Plus écoutés</option><option value="artist">Par artiste</option><option value="year">Plus récents</option><option value="random">Au hasard</option></select>
+  </div>
+</header>
+<main id="main"></main>
+<footer>
+  <button id="load">Charger</button>
+  <button id="playlist">Playlist</button>
+  <button id="send">Exporter</button>
+</footer>
+<input type="file" id="file" accept=".json,application/json" hidden>
+<div id="toast" role="status" hidden></div>
+<dialog id="dlg-playlist" aria-labelledby="pl-title">
+  <h2 id="pl-title">Playlist Qobuz</h2>
+  <p>Prend les premiers de la liste affichée, sauf ceux déjà envoyés. Importe ensuite le fichier dans <a href="https://soundiiz.com/fr/webapp/playlists" target="_blank" rel="noopener">Soundiiz</a> ou <a href="https://www.tunemymusic.com/fr/transfer/csv-to-qobuz" target="_blank" rel="noopener">Tune My Music</a>.</p>
+  <label><span id="pl-label">Nombre d'albums</span><input id="pl-n" type="number" inputmode="numeric" min="1" max="200"></label>
+  <p id="pl-info"></p>
+  <div class="btns"><div class="btns" id="pl-files"></div><button class="pill" data-close>Fermer</button></div>
+</dialog>
+<dialog id="dlg-send" aria-labelledby="sd-title">
+  <h2 id="sd-title">Notes à saisir dans MusicBee</h2>
+  <p id="sd-info"></p>
+  <div class="btns"><button class="go" id="sd-share">Envoyer la liste</button><button class="pill" id="sd-csv">Télécharger en CSV</button><button class="pill" data-close>Fermer</button></div>
+</dialog>
+<script>
+{
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+const nb = (n, w) => `${n} ${n > 1 ? w.replace(/(eau|au)$/, '$1x').replace(/([^x])$/, '$1s') : w}`;
+const fr = n => String(n).replace('.', ',') + '★';
+const read = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch { return d; } };
+// Clés partagées avec app.js : garder le même format.
+const LOG = 'terant_notes_log_v1', BATCH = 'terant_rs_playlist_v1', PREFS = 'terant_mobile_prefs';
+const FILE_MAX = 200;
+let D = null, log = read(LOG, {}), tab = 'albums', q = '', shown = 60, allDone = false, view = [];
+let prefs = { sort: 'plays', folder: '', where: '', ...read(PREFS, {}) };
+const open = new Set(), touched = new Set();
+const keyOf = (kind, id, title) => kind + '§' + id + (kind === 'albumtrack' ? '§' + title : '');
+
+function toast(t) { $('toast').textContent = t; $('toast').hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => $('toast').hidden = true, 3500); }
+function saveLog() {
+  try { localStorage.setItem(LOG, JSON.stringify(log)); } catch { toast('Stockage plein : exporte tes notes avant de continuer'); }
+}
+function db(mode, fn) {
+  return new Promise((ok, ko) => {
+    const r = indexedDB.open('terant_mobile', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onerror = () => ko(r.error);
+    r.onsuccess = () => { const t = r.result.transaction('kv', mode), x = fn(t.objectStore('kv')); t.oncomplete = () => { r.result.close(); ok(x.result); }; t.onerror = () => ko(t.error); };
+  });
+}
+
+// Une note saisie dans MusicBee AVANT le fichier chargé, mais absente de ce fichier, redevient « à noter ».
+const active = key => { const e = log[key]; return e && !(e.done && D && e.done < D.at) ? e : null; };
+const batch = () => ({ albums: [], tracks: [], ...read(BATCH, {}) });
+const items = kind => D ? D[kind] : [];
+const itemKey = (kind, x) => keyOf(kind === 'albums' ? 'album' : 'track', x.id);
+const todo = kind => items(kind).filter(x => !active(itemKey(kind, x)));
+
+function computeView() {
+  const kind = tab, sent = batch()[kind], rank = new Map(sent.map((id, i) => [id, i])), words = norm(q).split(/\s+/).filter(Boolean);
+  view = items(kind).filter(x => (!active(itemKey(kind, x)) || touched.has(x.id))
+    && (kind === 'tracks' || !prefs.folder || x.f.includes(prefs.folder)) && words.every(w => x.s.includes(w)));
+  const by = { plays: (a, b) => b.p - a.p, artist: (a, b) => a.a.localeCompare(b.a, 'fr') || (a.y || 0) - (b.y || 0), year: (a, b) => (b.y || 0) - (a.y || 0), random: (a, b) => a.r - b.r }[prefs.sort];
+  view.sort((a, b) => (rank.get(a.id) ?? 1e9) - (rank.get(b.id) ?? 1e9) || by(a, b));
+}
+function starsHtml(key, note, label) {
+  return `<div class="stars" role="group" aria-label="Note de ${esc(label)}" data-key="${esc(key)}">` + [1, 2, 3, 4, 5].map(i =>
+    `<button data-v="${i}" class="${note >= i ? 'on' : note === i - .5 ? 'half' : ''}" aria-label="${i} étoile${i > 1 ? 's' : ''}" aria-pressed="${Math.ceil(note) === i}">★</button>`).join('') + '</div>';
+}
+function itemHtml(x) {
+  const kind = tab, key = itemKey(kind, x), sent = batch()[kind].includes(x.id), n = x.k?.length;
+  const sub = [x.a, x.y || x.al].filter(Boolean).map(esc).join(' · '), more = [n ? nb(n, 'titre') : '', x.p ? nb(x.p, 'écoute') : ''].filter(Boolean).join(' · ');
+  const text = `<b>${esc(x.t)}</b><span>${sub}</span>${more || sent ? `<span>${sent ? '<span class="pl" style="display:inline">Playlist</span>' + (more ? ' · ' : '') : ''}${more}</span>` : ''}`;
+  return `<div class="item" data-id="${esc(x.id)}"><div class="row">${n ? `<button class="what" aria-expanded="${open.has(x.id)}">${text}</button>` : `<div class="what">${text}</div>`}${starsHtml(key, active(key)?.note || 0, x.t)}</div>${open.has(x.id) ? tracksHtml(x) : ''}</div>`;
+}
+function tracksHtml(x) {
+  return '<ol class="tracks">' + x.k.map(([t, , n, r]) => {
+    const key = keyOf('albumtrack', x.id, t);
+    return `<li><span>${n ? n + '. ' : ''}${esc(t)}</span>${starsHtml(key, active(key)?.note ?? r ?? 0, t)}</li>`;
+  }).join('') + '</ol>';
+}
+
+// Consultation : simple photo de la collection et de la wishlist à la date du fichier.
+function refHtml(x) {
+  const eur = n => n.toFixed(2).replace('.', ',') + ' €', price = x.e != null ? (x.w ? '≈ ' : '') + eur(x.e) : '';
+  const more = [x.h ? 'priorité haute' : '', x.g, x.l, x.r ? 'RYM ' + String(x.r).replace('.', ',') : '', x.p ? nb(x.p, 'écoute') : '', price, x.c != null ? 'cible ' + eur(x.c) : '', x.o].filter(Boolean).map(esc).join(' · ');
+  return `<div class="ref"><b>${esc(x.t)}</b><span class="tag${x.w ? ' w' : ''}">${esc(x.w ? 'Wishlist' + (x.w === 2 ? ' · morceau' : '') : x.f)}</span><span>${esc([x.a, x.y].filter(Boolean).join(' · '))}</span><span class="n">${x.n ? fr(x.n) : ''}</span>${more ? `<span class="x">${more}</span>` : ''}</div>`;
+}
+function renderLib() {
+  if (!D.lib) { $('main').innerHTML = '<p class="empty">Ce fichier ne contient pas encore la collection ni la wishlist. Recrée le fichier mobile sur le PC, puis charge-le ici.</p>'; return; }
+  const words = norm(q).split(/\s+/).filter(Boolean), W = prefs.where;
+  view = D.lib.filter(x => (!W || (W === 'w' ? x.w : W === 'cd' ? !x.w && x.cd : !x.w)) && words.every(w => x.s.includes(w)));
+  $('main').innerHTML = `<p class="hint">${nb(view.length, 'résultat')} · au ${new Date(D.at).toLocaleDateString('fr-FR')}</p><div id="list">${view.slice(0, shown).map(refHtml).join('')}</div>`
+    + (view.length ? '<div id="more" style="height:1px"></div>' : `<p class="empty">${W === 'w' ? 'Pas dans la wishlist.' : W ? 'Pas dans la collection.' : 'Ni dans la collection, ni dans la wishlist.'}</p>`);
+  if ($('more')) seen.observe($('more'));
+}
+
+function counts() {
+  const set = (id, name, n) => $(id).innerHTML = `${name}<small>${n}</small>`;
+  set('tab-albums', 'Albums', todo('albums').length); set('tab-tracks', 'Morceaux', todo('tracks').length);
+  set('tab-done', 'Notées', rows(true).length); set('tab-lib', 'Chercher', D?.lib?.length || 0);
+  document.querySelectorAll('[data-tab]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tab === tab));
+}
+function render() {
+  counts();
+  $('filters').hidden = tab === 'done' || !D;
+  $('folder').hidden = tab !== 'albums'; $('sort').hidden = tab === 'lib'; $('where').hidden = tab !== 'lib';
+  $('playlist').disabled = !D || tab === 'done' || tab === 'lib';
+  if (tab === 'done') return renderDone();
+  if (!D) {
+    $('main').innerHTML = `<div class="empty"><h2>Charge ta liste d'albums et de morceaux à noter</h2><ol><li>Sur le PC, dans Discothèque : Session notation, puis Téléphone, puis « Créer le fichier mobile ».</li><li>Envoie ce fichier sur ton téléphone.</li><li>Ouvre-le ici.</li></ol><button class="go" id="load2">Choisir le fichier</button></div>`;
+    $('load2').onclick = () => $('file').click();
+    return;
+  }
+  if (tab === 'lib') return renderLib();
+  computeView();
+  $('main').innerHTML = `<p class="hint">Touche une étoile pour noter. Touche-la encore pour une demi-étoile, une troisième fois pour effacer.</p><div id="list">${view.slice(0, shown).map(itemHtml).join('')}</div>`
+    + (view.length ? '<div id="more" style="height:1px"></div>' : `<p class="empty">${q || prefs.folder ? 'Rien ne correspond à cette recherche.' : 'Tout est noté.'}</p>`);
+  if ($('more')) seen.observe($('more'));
+}
+const seen = new IntersectionObserver(es => {
+  if (!es.some(e => e.isIntersecting) || tab === 'done' || shown >= view.length) return;
+  $('list').insertAdjacentHTML('beforeend', view.slice(shown, shown += 60).map(tab === 'lib' ? refHtml : itemHtml).join(''));
+  seen.unobserve($('more')); seen.observe($('more'));
+}, { rootMargin: '900px' });
+
+function rate(el, v) {
+  const key = el.dataset.key, x = items(tab).find(y => y.id === el.closest('.item').dataset.id);
+  const kind = key.slice(0, key.indexOf('§')), tr = kind === 'albumtrack' ? x.k.find(t => keyOf(kind, x.id, t[0]) === key) : null;
+  const cur = active(key)?.note ?? (tr ? tr[3] : 0) ?? 0;
+  const note = cur === v ? v - .5 : cur === v - .5 ? 0 : v;
+  if (note) log[key] = { kind, id: x.id, artist: tr?.[4] || x.a, title: tr ? tr[0] : x.t, note, at: Date.now(), album: kind === 'track' ? x.al : x.t, disc: tr?.[1] || 1, pos: tr?.[2] || 0, ...(kind !== 'track' && !x.m ? { nomb: 1 } : {}) };
+  else delete log[key];
+  touched.add(x.id); // la ligne reste en place le temps de la visite
+  saveLog();
+  const shownNote = note || (tr ? tr[3] : 0) || 0;
+  el.outerHTML = starsHtml(key, shownNote, tr ? tr[0] : x.t);
+  document.querySelector(`[data-key="${CSS.escape(key)}"] [data-v="${v}"]`)?.focus({ preventScroll: true });
+  counts();
+}
+
+// ── Notées : à saisir dans MusicBee ──
+function rows(pending) { return Object.entries(log).map(([key, e]) => ({ ...e, key })).filter(e => e.note && !(pending && (e.done || e.nomb))); }
+function groups(pending) {
+  const days = new Map();
+  rows(pending).sort((a, b) => b.at - a.at).forEach(e => {
+    const d = new Date(e.at).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    if (!days.has(d)) days.set(d, new Map());
+    const iso = e.kind === 'track', k = iso ? 'iso' : e.id, x = !iso && D?.albums.find(a => a.id === e.id);
+    if (!days.get(d).has(k)) days.get(d).set(k, { iso, label: iso ? 'Morceaux isolés' : `${x?.a || e.artist} — ${e.album || x?.t || e.title}`, rows: [] });
+    days.get(d).get(k).rows.push(e);
+  });
+  return [...days].map(([day, g]) => ({ day, groups: [...g.values()].map(x => {
+    if (!x.iso) x.rows.sort((a, b) => (a.kind !== 'album') - (b.kind !== 'album') || (a.disc || 1) - (b.disc || 1) || (a.pos || 0) - (b.pos || 0));
+    return x;
+  }) }));
+}
+const label = e => e.kind === 'album' ? "Note de l'album" : e.kind === 'track' ? `${e.artist} — ${e.title}` : (e.pos ? e.pos + '. ' : '') + e.title;
+function renderDone() {
+  const gs = groups(!allDone), n = rows(true).length;
+  $('main').innerHTML = `<div class="switch"><button class="pill" id="d-todo" aria-pressed="${!allDone}">À saisir</button><button class="pill" id="d-all" aria-pressed="${allDone}">Tout l'historique</button></div>`
+    + (gs.length ? gs.map(d => `<h2 class="day">${esc(d.day)}</h2>` + d.groups.map(g => {
+      const left = g.rows.filter(e => !e.done && !e.nomb);
+      return `<div class="group"><h3>${esc(g.label)}${left.length > 1 ? `<button data-all="${esc(JSON.stringify(left.map(e => e.key)))}">Tout cocher</button>` : ''}</h3>` + g.rows.map(e =>
+        `<label class="${e.done ? 'done' : ''}">${e.nomb ? '' : `<input type="checkbox" data-check="${esc(e.key)}" ${e.done ? 'checked' : ''}>`}<span>${esc(label(e))}${e.nomb ? '<small>Pas de fichier dans MusicBee</small>' : !e.done && e.mb ? `<small>MusicBee : ${fr(e.mb)}</small>` : ''}</span><b>${fr(e.note)}</b></label>`).join('') + '</div>';
+    }).join('')).join('') : `<p class="empty">${!allDone && rows(false).length && !n ? 'Tout est saisi dans MusicBee.' : 'Aucune note pour le moment.'}</p>`);
+  $('d-todo').onclick = () => { allDone = false; renderDone(); };
+  $('d-all').onclick = () => { allDone = true; renderDone(); };
+}
+function check(keys, on) { keys.forEach(k => { if (!log[k]) return; if (on) log[k].done = Date.now(); else delete log[k].done; }); saveLog(); counts(); renderDone(); }
+
+// ── Export ──
+function download(name, text, type) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+const day = () => new Date().toLocaleDateString('sv-SE');
+const csv = lines => '\ufeff' + lines.map(l => l.map(v => /[",\n]/.test(v = String(v ?? '')) ? '"' + v.replace(/"/g, '""') + '"' : v).join(',')).join('\n');
+function notesText() {
+  return groups(true).map(d => d.day.toUpperCase() + '\n' + d.groups.map(g => '\n' + g.label + '\n' + g.rows.map(e => `  ${label(e)} : ${fr(e.note)}`).join('\n')).join('\n')).join('\n\n');
+}
+$('send').onclick = () => {
+  const n = rows(true).length;
+  $('sd-info').textContent = n ? `${n} note${n > 1 ? 's' : ''} pas encore cochée${n > 1 ? 's' : ''}, classées par jour et par album.` : 'Rien à saisir pour le moment.';
+  $('sd-share').disabled = $('sd-csv').disabled = !n;
+  $('dlg-send').showModal();
+};
+$('sd-share').onclick = async () => {
+  try {
+    if (navigator.share) await navigator.share({ title: 'Notes à saisir dans MusicBee', text: notesText() });
+    else { await navigator.clipboard.writeText(notesText()); toast('Liste copiée'); }
+    $('dlg-send').close();
+  } catch (e) { if (e.name !== 'AbortError') toast('Envoi impossible, télécharge le CSV'); }
+};
+$('sd-csv').onclick = () => {
+  const out = [['Date', 'Artiste', 'Album', 'Piste', 'Titre', 'Note']];
+  groups(true).forEach(d => d.groups.forEach(g => g.rows.forEach(e => out.push([new Date(e.at).toLocaleString('fr-FR'), e.artist, e.album || '', e.pos || '', e.kind === 'album' ? '(album)' : e.title, e.note]))));
+  download(`notes_musicbee_${day()}.csv`, csv(out), 'text/csv;charset=utf-8'); $('dlg-send').close();
+};
+
+// ── Playlist ──
+let plan = null;
+function planPlaylist() {
+  const kind = tab, sent = new Set(batch()[kind]), n = Math.max(1, Math.min(200, parseInt($('pl-n').value, 10) || 1));
+  const files = [], ids = []; let skipped = 0, total = 0;
+  for (const x of view) {
+    if (ids.length >= n) break;
+    if (sent.has(x.id) || active(itemKey(kind, x))) continue;
+    const songs = kind === 'tracks' ? [[x.t, x.a, x.al || '', '']] : (x.k || []).map(t => [t[0], t[4] || (x.va ? '' : x.a), x.t, t[5] || '']).filter(r => r[1]);
+    if (!songs.length) { skipped++; continue; }
+    ids.push(x.id); total += songs.length;
+    for (let i = 0; i < songs.length; i += FILE_MAX) {
+      const part = songs.slice(i, i + FILE_MAX), last = files[files.length - 1];
+      if (last && last.length + part.length <= FILE_MAX) last.push(...part); else files.push(part);
+    }
+  }
+  plan = { kind, ids, files };
+  $('pl-info').textContent = total ? `${nb(ids.length, kind === 'tracks' ? 'morceau' : 'album')}, ${nb(total, 'titre')}${skipped ? `. Sans liste de titres, donc non inclus : ${nb(skipped, 'album')}` : ''}.` : 'Rien de nouveau à envoyer avec ces filtres.';
+  $('pl-files').innerHTML = files.map((f, i) => `<button class="go" data-file="${i}">Télécharger${files.length > 1 ? ` ${i + 1}/${files.length}` : ''} (${nb(f.length, 'titre')})</button>`).join('');
+}
+$('playlist').onclick = () => {
+  $('pl-label').textContent = tab === 'tracks' ? 'Nombre de morceaux' : "Nombre d'albums";
+  $('pl-n').value = tab === 'tracks' ? 50 : 10;
+  computeView(); planPlaylist(); $('dlg-playlist').showModal();
+};
+$('pl-n').oninput = planPlaylist;
+$('pl-files').onclick = e => {
+  const i = e.target.dataset.file; if (i === undefined) return;
+  download(`a_noter_${day()}${plan.files.length > 1 ? '_' + (+i + 1) : ''}.csv`, csv([['title', 'artist', 'album', 'isrc'], ...plan.files[i]]), 'text/csv;charset=utf-8');
+  const b = batch(), left = new Set(todo(plan.kind).map(x => x.id));
+  b[plan.kind] = [...new Set([...b[plan.kind].filter(id => left.has(id)), ...plan.ids])];
+  localStorage.setItem(BATCH, JSON.stringify(b));
+  render(); toast('Playlist téléchargée. Ses titres sont en tête de liste.');
+};
+
+// ── Chargement ──
+function prepare(raw) {
+  ['albums', 'tracks'].forEach(k => raw[k].forEach(x => { x.s = norm(x.a + ' ' + x.t); x.r = Math.random(); x.p = x.p || 0; x.f = x.f || []; }));
+  raw.lib?.forEach(x => x.s = norm([x.a, x.t, x.y].join(' ')));
+  raw.at = Date.parse(raw.exportedAt) || 0;
+  D = raw;
+}
+$('load').onclick = () => $('file').click();
+$('file').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  try {
+    const raw = JSON.parse(await f.text());
+    if (raw.kind !== 'mobile-notes' || !Array.isArray(raw.albums) || !Array.isArray(raw.tracks)) throw new Error(raw.kind === 'phone-pack' || raw.tables ? "C'est le pack de la grande app. Il faut le fichier mobile." : "Ce n'est pas un fichier mobile Discothèque.");
+    await db('readwrite', s => s.put(raw, 'data'));
+    prepare(raw);
+    let n = 0;
+    Object.entries(log).forEach(([k, e]) => {
+      const mb = raw.rated?.[k];
+      if (mb) e.mb = mb; else delete e.mb;
+      if (mb === e.note && !e.done) { e.done = Date.now(); n++; }
+    });
+    saveLog(); touched.clear(); open.clear(); shown = 60; if (tab === 'done' && !n) tab = 'albums'; render(); scrollTo(0, 0);
+    toast(`${nb(todo('albums').length, 'album')} et ${nb(todo('tracks').length, 'morceau')} à noter${n ? `. Déjà dans MusicBee : ${nb(n, 'note')}.` : ''}`);
+    navigator.storage?.persist?.();
+  } catch (err) { toast(err instanceof SyntaxError ? 'Fichier illisible.' : err.message || 'Chargement impossible'); }
+  e.target.value = '';
+};
+
+// ── Interactions ──
+document.querySelector('nav').onclick = e => { const t = e.target.dataset.tab; if (!t) return; tab = t; q = $('q').value = ''; shown = 60; touched.clear(); open.clear(); render(); scrollTo(0, 0); };
+$('main').onclick = e => {
+  const s = e.target.closest('.stars button'); if (s) return rate(s.parentNode, +s.dataset.v);
+  const w = e.target.closest('button.what');
+  if (w) {
+    const it = w.closest('.item'), id = it.dataset.id, on = !open.has(id);
+    on ? open.add(id) : open.delete(id); w.setAttribute('aria-expanded', on);
+    on ? it.insertAdjacentHTML('beforeend', tracksHtml(D.albums.find(x => x.id === id))) : it.querySelector('.tracks').remove();
+    return;
+  }
+  const all = e.target.dataset.all; if (all) check(JSON.parse(all), true);
+};
+$('main').onchange = e => { if (e.target.dataset.check) check([e.target.dataset.check], e.target.checked); };
+$('q').oninput = e => { q = e.target.value; shown = 60; render(); };
+['folder', 'sort', 'where'].forEach(id => { $(id).value = prefs[id]; $(id).onchange = e => { prefs[id] = e.target.value; localStorage.setItem(PREFS, JSON.stringify(prefs)); if (id === 'sort' && e.target.value === 'random') items('albums').concat(items('tracks')).forEach(x => x.r = Math.random()); shown = 60; render(); scrollTo(0, 0); }; });
+document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => b.closest('dialog').close());
+
+db('readonly', s => s.get('data')).then(raw => { if (raw) prepare(raw); }).catch(() => toast('Stockage du navigateur indisponible (navigation privée ?)')).finally(render);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+}
+</script>
+</body>
+</html>

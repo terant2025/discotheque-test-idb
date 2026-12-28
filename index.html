@@ -103,6 +103,8 @@
 <!-- APP_VERSION: v2026.12.28-02 — Session notation : « 🎧 Playlist Qobuz » exporte les prochains éléments à noter en CSV pour Soundiiz/Tune My Music (200 titres max par fichier) et les épingle en tête de file. « 🕘 Historique » (Notes à reporter) : tout ce qui a été noté dans l'app, par jour et par album, à cocher au fur et à mesure de la saisie dans MusicBee (le maître), partageable ou exportable en CSV. « 📲 Téléphone » : pack allégé de la collection à charger sur le téléphone. -->
 <!-- APP_VERSION: v2026.12.28-03 — Tops : l'onglet Morceaux devient une liste compacte, une ligne par titre, sans pochette. Rang par écoutes et score au survol du rang. Albums et Artistes inchangés. -->
 <!-- APP_VERSION: v2026.12.28-04 — MusicBee maître des notes : à chaque import XML, sa note remplace celle de l'app (albums, morceaux isolés, pistes d'album), demi-étoiles comprises. L'historique se coche seul quand MusicBee porte la même note ; une note absente de MusicBee et sans saisie en attente est effacée après confirmation. -->
+<!-- APP_VERSION: v2026.12.28-05 — Mini-app mobile (mobile.html, mobile.webmanifest) : une seule page avec les albums et morceaux à noter, chargement du fichier créé ici, playlist Qobuz, notes à saisir dans MusicBee. Bouton « Créer le fichier mobile » dans Session notation, puis Téléphone. -->
+<!-- APP_VERSION: v2026.12.28-06 — Mini-app mobile : onglet « Chercher », collection et wishlist consultables hors ligne en lecture seule (reprend l'usage de l'export offline Android). -->
 <!-- APP_VERSION: v2026.12.27-01 — Correctif import XML MusicBee : la note d'album (tag "Album Rating") des albums en Stock n'était jamais lue — une note posée ou modifiée dans MusicBee n'arrivait donc pas dans l'app tant que l'album restait dans !_00_stock. Même règle désormais que les autres dossiers : le XML fait foi, une note absente du XML n'efface rien ; si l'album a aussi une copie hors Stock, c'est la note de celle-ci qui prime. Le message de fin d'import affiche le nombre de notes d'album mises à jour. -->
 <!-- APP_VERSION: v2026.12.10-01 — Correctif « 🆔 MBID ListenBrainz » incrémental : ne lisait qu'UNE page de 1 000 écoutes (count=1000&min_ts=…, puis done=true forcé) — le reste était ignoré, voire définitivement sauté si la date de sync avançait. syncListenBrainz() pagine désormais à rebours (max_ts) dans les deux modes et s'arrête dès que la date du dernier enrichissement est atteinte. Progression incrémentale calculée sur la période écoulée depuis le dernier passage (au lieu du total LB de tout l'historique, le « 1 000 / 306 900 » trompeur). Pause en incrémental : plus de checkpoint écrit (il aurait été proposé à tort au passage complet suivant). Compteurs d'écoutes non concernés (« 🔄 Sync écoutes », déjà paginé correctement). -->
 <!-- APP_VERSION: v2026.12.08-06 — Import de l'export CSV RYM (tairanteuh-music-export.csv), qui porte la date de parution. importRYM() réécrit et rebranché (il n'avait plus de bouton) : note sur 10 → /2, fusion avec rymData au lieu de remplacement (l'export fait foi pour note / année / possession / identifiant), entités HTML décodées, albums possédés non notés conservés, possession « o » → type de support. Nouveau bouton « 📂 Export CSV RYM » dans la carte RYM. Sur le fichier d'Antoine : 8 294 lignes, toutes datées, dont 1 246 parues en 2026. -->
@@ -276,7 +278,7 @@
     <span class="topbar-title" id="topbar-title">Albums</span>
     <span class="topbar-sep">›</span>
     <span id="topbar-sub" style="font-size:12px;color:var(--text3)">Ma collection</span>
-    <span id="app-version" title="Version déployée — sert à vérifier que le dernier fichier a bien été poussé" style="font-family:var(--mono);font-size:10px;color:var(--text3);border:1px solid var(--border);border-radius:4px;padding:2px 6px;margin-left:8px">v2026.12.28-04</span>
+    <span id="app-version" title="Version déployée — sert à vérifier que le dernier fichier a bien été poussé" style="font-family:var(--mono);font-size:10px;color:var(--text3);border:1px solid var(--border);border-radius:4px;padding:2px 6px;margin-left:8px">v2026.12.28-06</span>
     <button class="btn btn-sm" id="theme-toggle" onclick="toggleTheme()" title="Basculer thème clair / sombre" style="margin-left:6px;padding:2px 7px">☀️</button>
     <div class="spacer"></div>
     <div class="search-wrap">
@@ -2559,11 +2561,17 @@
 <div class="modal-overlay" id="modal-phone" onclick="if(event.target===this)closePhoneModal()">
   <div class="modal" style="width:560px;max-width:92vw">
     <h2>📲 Noter sur le téléphone</h2>
-    <p style="font-size:13px;color:var(--text2);margin-bottom:14px">Charge ta collection sur le téléphone, note, puis saisis les notes dans MusicBee depuis « 🕘 Historique ». Le prochain import XML les ramènera sur le PC. Tu peux recharger un pack plus récent quand tu veux : les notes posées sur le téléphone sont conservées.</p>
-    <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px">
-      <button class="btn" onclick="exportPhonePack()">↓ Sur le PC : créer le pack</button>
-      <button class="btn" onclick="document.getElementById('file-reimport-idb').click()">📂 Sur le téléphone : charger le pack</button>
+    <p style="font-size:13px;color:var(--text2);margin-bottom:14px">Crée le fichier ici, envoie-le sur ton téléphone, puis charge-le dans la mini-app. Refais-le après un import XML : les notes déjà saisies dans MusicBee s'y cochent toutes seules.</p>
+    <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px">
+      <button class="btn btn-accent" onclick="exportMobileFile()">↓ Créer le fichier mobile</button>
+      <a class="btn" href="mobile.html" style="text-decoration:none">📱 Ouvrir la mini-app</a>
     </div>
+    <details style="font-size:12px;color:var(--text2);margin-bottom:14px"><summary style="cursor:pointer">Utiliser la grande app sur le téléphone</summary>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px">
+        <button class="btn btn-sm" onclick="exportPhonePack()">↓ Sur le PC : créer le pack complet</button>
+        <button class="btn btn-sm" onclick="document.getElementById('file-reimport-idb').click()">📂 Sur le téléphone : charger le pack</button>
+      </div>
+    </details>
     <div class="modal-footer"><button class="btn" onclick="closePhoneModal()">Fermer</button></div>
   </div>
 </div>

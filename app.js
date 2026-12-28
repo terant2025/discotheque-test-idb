@@ -19946,3 +19946,53 @@ async function exportPhonePack() {
     toast('Pack téléphone téléchargé ✓');
   } catch (e) { toast('Pack impossible : ' + (e.message || e), 'error'); }
 }
+
+// ===================== FICHIER POUR LA MINI-APP MOBILE (v2026.12.28-06) =====================
+// Lu par mobile.html. Contient ce qui reste à noter (albums avec leurs pistes, morceaux isolés),
+// la collection et la wishlist en consultation seule (`lib`, remplace l'export offline) et, dans `rated`, les notes venues de MusicBee : elles cochent l'historique du téléphone.
+async function exportMobileFile() {
+  toast('Préparation du fichier mobile…');
+  try {
+    const va = await loadVaTrackArtists();
+    const lf = getLfExactMap();
+    const waiting = new Set(notesToReport.filter(x => x.targets.includes('musicbee')).map(x => x.type + '§' + x.key));
+    const rated = {};
+    const addRated = (kind, id, artist, title, note) => {
+      if (note && !waiting.has((kind === 'album' ? 'album' : 'track') + '§' + normalizeKey(artist, title))) rated[noteLogKey(kind, id, title)] = note;
+    };
+    const owned = ownedAlbumsForCovers();
+    owned.forEach(a => {
+      addRated('album', a.id, a.artist, a.album, a.note);
+      (albumTracksCache[a.id] || []).forEach(t => { if (t.source === 'musicbee') addRated('albumtrack', a.id, a.artist, t.title, t.rating); });
+    });
+    tracks.forEach(t => addRated('track', t.id, t.artist, t.title, t.note));
+    const out = { kind: 'mobile-notes', exportedAt: new Date().toISOString(), rated,
+      albums: owned.filter(a => !a.note).map(a => {
+        const all = (albumTracksCache[a.id] || []).filter(t => t.title), mb = all.filter(t => t.source === 'musicbee'), isVa = isVariousArtists(a.artist);
+        const list = (mb.length ? mb : all.filter(t => t.source === 'discogs')).map(t => [t.title, parseInt(t.disc_number, 10) || 1, parseInt(t.position, 10) || 0,
+          getAlbumTrackRating(a.id, t.title) || 0, isVa ? va.get(normalizeKey(a.album, t.title)) || '' : '', t.isrc || ''])
+          .sort((x, y) => x[1] - y[1] || (x[2] || 999) - (y[2] || 999));
+        list.forEach(t => { while (t.length > 4 && !t[t.length - 1]) t.pop(); });
+        return { id: a.id, a: cleanDiscogsArtist(a.artist), t: a.album, y: parseInt(originalYearOf(a), 10) || undefined, p: a.plays || undefined,
+          f: ['discographie', 'stock', 'ok', 'cd'].filter(f => albumInFolder(a, f)), k: list.length ? list : undefined, m: mb.length ? 1 : undefined, va: isVa ? 1 : undefined };
+      }),
+      tracks: tracks.filter(t => !t.note && t.title && t.artist).map(t => ({ id: t.id, a: t.artist, t: t.title, al: t.album || undefined, p: lf.get(normalizeKey(t.artist, t.title)) || undefined })) };
+    const rym = (artist, album) => Math.round((parseFloat(_rymRating(artist, album)) || 0) * 100) / 100 || undefined;
+    const price = v => v == null || isNaN(v) ? undefined : Math.round(Number(v) * 100) / 100;
+    const where = a => [a.cd || a.has_cd ? 'CD' : '', a.flac || a.mp3 || a.digital || (a.format && a.format !== 'cd') ? 'Numérique' : ''].filter(Boolean).join(' + ') || 'Collection';
+    const folders = a => Object.entries({ stock: 'Stock', ok: 'Ok', forsale: 'À vendre' }).filter(([f]) => albumInFolder(a, f)).map(([, l]) => l).join(', ');
+    // Index unique des écoutes : wishPlays() relit tout lastfmData à chaque entrée, trop lent ici.
+    const playsByKey = new Map();
+    lastfmData.forEach(d => [normalizeKey(d.artist, d.album), normalizeKey(cleanDiscogsArtist(d.artist), d.album)].forEach(k => { if (!playsByKey.has(k)) playsByKey.set(k, d.plays); }));
+    out.lib = [
+      ...albums.filter(a => a.artist && a.album).map(a => ({ a: cleanDiscogsArtist(a.artist), t: a.album, y: a.year || undefined, f: where(a), cd: a.cd || a.has_cd ? 1 : undefined, n: a.note || undefined,
+        g: (a.genre || '').split(/[;,]/)[0].trim() || undefined, l: folders(a) || undefined, r: rym(a.artist, a.album), p: a.plays || undefined, e: price(a.marketplace_price) })),
+      ...wishlist.filter(w => w.artist && w.album).map(w => ({ w: 1, a: w.artist, t: w.album, y: w.year || undefined, r: price(wishRymEntry(w)?.rating) || undefined, p: playsByKey.get(normalizeKey(w.artist, w.album)) || w.plays || undefined, h: w.prio === 'high' ? 1 : undefined,
+        e: price(w.marketplace_price), c: price(w.targetPrice), o: w.notes || undefined })),
+      ...trackWishlist.filter(w => w.artist && w.title).map(w => ({ w: 2, a: w.artist, t: w.title, o: w.notes || undefined })),
+    ].sort((x, y) => x.a.localeCompare(y.a, 'fr') || (parseInt(x.y, 10) || 0) - (parseInt(y.y, 10) || 0) || x.t.localeCompare(y.t, 'fr'));
+    if (!out.lib.length) { toast('Collection vide', 'warn'); return; }
+    download(`mobile_a_noter_${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(out), 'application/json');
+    toast(`Fichier mobile téléchargé ✓ — ${out.albums.length} albums, ${out.tracks.length} morceaux à noter, ${out.lib.length} fiches consultables`);
+  } catch (e) { console.error('exportMobileFile:', e); toast('Fichier mobile impossible : ' + (e.message || e), 'error'); }
+}
