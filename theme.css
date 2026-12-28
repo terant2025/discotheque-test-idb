@@ -99,6 +99,36 @@
   .toast { left: 12px; right: 12px; bottom: 12px; }
 }
 
+/* ===== Top morceaux en liste compacte (v2026.12.28-03) ===== */
+.tops-tracks { --tt-rank: 32px; --tt-rym: ; border-top: 1px solid var(--border); }
+.tops-tracks.has-delta { --tt-rank: 76px; }
+.tops-tracks.has-rym { --tt-rym: 52px; }
+.tt-row { display: grid; grid-template-columns: var(--tt-rank) minmax(0, 3fr) minmax(0, 2fr) 48px var(--tt-rym) 60px 64px; column-gap: 14px; align-items: center; min-height: 30px; padding: 2px 6px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.tt-row:not(.tt-head):hover { background: var(--bg3); }
+.tt-head { font-size: 11px; color: var(--text2); }
+.tt-rank, .tt-note, .tt-rym, .tt-plays { font-family: var(--mono); font-size: 12px; text-align: right; white-space: nowrap; }
+.tt-rank { color: var(--text2); }
+.tt-note { color: var(--accent); }
+.tt-rym { color: var(--amber); }
+.tt-head > span { color: var(--text2); font-family: inherit; font-size: 11px; }
+.tt-main { display: flex; gap: 10px; min-width: 0; align-items: baseline; }
+.tt-main b { font-weight: 500; }
+.tt-main b, .tt-artist, .tt-album { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.tt-main b { flex: 0 1 auto; }
+.tt-artist { flex: 0 1 auto; color: var(--text2); }
+.tt-album { color: var(--text2); font-size: 12px; }
+.tt-act { display: flex; gap: 4px; justify-content: flex-end; }
+.tt-act .btn { padding: 1px 6px; font-size: 11px; line-height: 18px; }
+@media (max-width: 760px) {
+  .tops-tracks, .tops-tracks.has-rym { --tt-rank: 26px; }
+  .tops-tracks.has-delta { --tt-rank: 62px; }
+  .tt-row { grid-template-columns: var(--tt-rank) minmax(0, 1fr) 38px 34px 32px; column-gap: 8px; padding: 5px 0; }
+  .tt-head { display: none; }
+  .tt-main { flex-direction: column; gap: 0; align-items: stretch; }
+  .tt-artist { font-size: 12px; }
+  .tt-album, .tt-rym, .tt-act > :not(:first-child) { display: none; }
+}
+
 /* ===== Historique des notes pour MusicBee (v2026.12.28-02) ===== */
 #nh-list { max-width: 760px; }
 .nh-day { font-size: 13px; color: var(--text2); margin: 20px 0 8px; }

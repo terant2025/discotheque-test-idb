@@ -18223,6 +18223,11 @@ function renderTops() {
   }
   const maxPlays = Math.max(...shown.map(r => r.plays), 1);
   const fmtNote = v => Number.isInteger(v * 2) ? v.toFixed(1) : v.toFixed(2);
+  const moreHtml = total > limit ? `<div style="text-align:center;color:var(--text3);font-size:12px;padding:10px">… ${(total - limit).toLocaleString('fr-FR')} autre(s) — augmente la limite d’affichage</div>` : '';
+  if (_topsType === 'tracks') {
+    el.innerHTML = yearNotice + topsTracksListHtml(shown, { prevRanks, reranked, fmtNote, combo: S.sort === 'combo' }) + moreHtml + topsDroppedHtml(prevRanks, cached);
+    return;
+  }
   el.innerHTML = yearNotice + shown.map((r, i) => {
     const cover = _topsType === 'albums' && r.owned?.cover_url ? albumAvatar(r.owned)
       : r.image ? `<img src="${escAttr(r.image)}" alt="" loading="lazy" referrerpolicy="no-referrer" style="width:100%;height:100%;object-fit:cover" onerror="this.remove()">`
@@ -18275,8 +18280,29 @@ function renderTops() {
       </div>
       <div style="display:flex;gap:4px;flex-shrink:0" onclick="event.stopPropagation()">${actions}</div>
     </div>`;
-  }).join('') + (total > limit ? `<div style="text-align:center;color:var(--text3);font-size:12px;padding:10px">… ${(total - limit).toLocaleString('fr-FR')} autre(s) — augmente la limite d’affichage</div>` : '')
+  }).join('') + moreHtml
     + topsDroppedHtml(prevRanks, cached);
+}
+
+// Top morceaux : liste compacte, une ligne par titre, sans pochette (v2026.12.28-03)
+function topsTracksListHtml(shown, { prevRanks, reranked, fmtNote, combo }) {
+  const hasRym = shown.some(r => r.rymN);
+  const rows = shown.map((r, i) => {
+    const delta = prevRanks && r.rank != null ? rankDeltaBadge(r.rank, prevRanks.map.get(normalizeKey(r.artist, r.name))) : '';
+    const hint = [reranked && r.rank != null ? `Rang par écoutes : ${r.rank}` : '', combo ? `Score combiné : ${r.score.toFixed(2)}` : ''].filter(Boolean).join(' · ');
+    const album = [r.album ? r.album.album : '', r.year || ''].filter(Boolean).map(esc).join(' · ');
+    return `<div class="tt-row">
+      <span class="tt-rank" title="${escAttr(hint)}">${reranked ? i + 1 : r.rank ?? '–'}${delta ? ' ' + delta : ''}</span>
+      <span class="tt-main"><b title="${escAttr(r.name)}">${esc(r.name)}</b><span class="tt-artist">${artistLink(r.artist)}</span></span>
+      <span class="tt-album">${album}${r.owned ? '' : `${album ? ' · ' : ''}<i>non possédé</i>`}</span>
+      <span class="tt-note">${r.perso ? fmtNote(r.perso) + '★' : ''}</span>
+      ${hasRym ? `<span class="tt-rym">${r.rymN ? r.rymN.toFixed(2) : ''}</span>` : ''}
+      <span class="tt-plays">${r.plays.toLocaleString('fr-FR')}</span>
+      <span class="tt-act"><button class="btn btn-xs" onclick="openYouTubeMusicSearch(unsid('${sid(r.artist)}'), unsid('${sid(r.name)}'))" title="Écouter sur YouTube Music">▶️</button>${searchMenuBtn(r.artist, r.name, 'track')}</span>
+    </div>`;
+  }).join('');
+  return `<section class="tops-tracks${hasRym ? ' has-rym' : ''}${prevRanks ? ' has-delta' : ''}">
+    <div class="tt-row tt-head"><span class="tt-rank">#</span><span class="tt-main">Morceau</span><span class="tt-album">Album</span><span class="tt-note">Note</span>${hasRym ? '<span class="tt-rym">RYM</span>' : ''}<span class="tt-plays">Écoutes</span><span class="tt-act"></span></div>${rows}</section>`;
 }
 
 // Entrées du top 20 de la période précédente absentes du top 100 actuel
