@@ -100,6 +100,7 @@
 <!-- APP_VERSION: v2026.07.25-04 — Prix Discogs dans l'export offline, estimation en masse pour Ok + Wishlist. Demandé par Antoine : "est-ce qu'on pourrait inclure les prix dans l'export html, aller chercher les prix mini haut médian discogs pour tous les albums dans OK et wishlist". Clarifié avec Antoine au préalable : l'API Discogs officielle documentée n'expose que le prix le plus bas (/marketplace/stats, lowest_price/num_for_sale) — le "Low/Median/High" des pages Discogs.com vient de l'historique des ventes, une fonctionnalité web only non exposée par l'API (confirmé par le staff Discogs sur leur propre forum) ; décision d'Antoine : rester sur le prix le plus bas officiel plutôt que l'endpoint non documenté /marketplace/search. Nouveau : fetchOkMarketplaceStats() (bouton dédié dans l'onglet Ok, même fonction/cadence que le batch général de Valeur collection mais scopé aux CD du dossier Ok) et fetchWishlistMarketplaceEstimates() (bouton dédié Wishlist, décision d'Antoine : recherche automatique par artiste/album via searchDiscogs() — même branche Edge Function "discogs_search" que "IDs manquants" — puis fetchMarketplaceStats() sur le 1er résultat ; approximatif, pressage non garanti, marqué marketplace_price_approx et affiché avec un préfixe "≈" partout où le prix apparaît, wishlistValueCell() dédiée en plus de discogsValueCell()). Colonne "Valeur DC" ajoutée aux onglets Ok et Wishlist (+ export CSV des deux). Export offline Android : nouveaux champs price/priceCurrency/priceApprox sur les entrées owned et wishlist (pas sur discover, qui n'a pas de discogsId), nouveau badge "💰" (préfixé "≈" si approximatif) et tri "Tri : Prix". -->
 <!-- APP_VERSION: v2026.07.25-06 — "last.fm albums" : filtre RYM opérateur+valeur, sélection multiple + actions en masse. Demandé par Antoine, après clarification (il pensait initialement à un champ de note qui n'a jamais existé sur cet onglet — en réalité il voulait le même sélecteur de filtre RYM qu'en Collection, opérateur logique + valeur, plutôt qu'une liste de seuils fixes, PLUS la sélection multiple déjà présente sur "last.fm morceaux" mais absente ici). (1) filter-missing-rym (select à seuils fixes : "RYM ≥ 4.0", "RYM ≤ 2.5"...) remplacé par la paire filter-missing-rym-op/filter-missing-rym-val — même widget exact que Collection (onNoteOpChange()/matchNoteFilter(), zéro nouvelle logique de filtrage à écrire), permet n'importe quel opérateur (≥/>/=/≤/∅/✓) avec n'importe quelle valeur au lieu des 5 seuils pré-définis. (2) Sélection multiple ajoutée sur les cartes (jusqu'ici uniquement sur le tableau "last.fm morceaux", v2026.07.12-11) : case à cocher par carte + "Sélectionner tout (page courante)" + barre d'actions (🚫 Ignorer, 👂 À écouter, 🎯 Wishlist, Annuler la sélection), même sémantique toggle que les boutons individuels existants. selectedMissingKeys (clé = normalizeKey(artiste,album), même raisonnement que selectedMissingTrackKeys : computeMissing() n'a pas d'id stable, une clé texte survit à un changement de filtre/tri). 🔗 Associer et ▶️ YouTube restent individuels (non batchables), comme sur "last.fm morceaux". -->
 <!-- APP_VERSION: v2026.12.27-02 — Nouvelle vue « 🖼️ Infographie » (demandée par Antoine) : génère des images PNG à publier (post 4:5, story 9:16 ou carrousel) à partir d'une liste d'albums notés, avec pochettes et étoiles. Liste remplie depuis la collection, les notes RYM ou les albums cochés dans la Collection, puis modifiable ou remplaçable par une liste collée « Artiste - Album (note) ». Pochettes cherchées sur Deezer puis iTunes (artiste + titre identiques), repli sur celle de la collection, remplaçables d'un clic. Nouveau fichier infographie.js (à déployer avec les autres, ajouté au cache du service worker) ; styles dans theme.css. Ne modifie jamais la collection. -->
+<!-- APP_VERSION: v2026.12.28-02 — Session notation : « 🎧 Playlist Qobuz » exporte les prochains éléments à noter en CSV pour Soundiiz/Tune My Music (200 titres max par fichier) et les épingle en tête de file. « 🕘 Historique » (Notes à reporter) : tout ce qui a été noté dans l'app, par jour et par album, à cocher au fur et à mesure de la saisie dans MusicBee (le maître), partageable ou exportable en CSV. « 📲 Téléphone » : pack allégé de la collection à charger sur le téléphone. -->
 <!-- APP_VERSION: v2026.12.27-01 — Correctif import XML MusicBee : la note d'album (tag "Album Rating") des albums en Stock n'était jamais lue — une note posée ou modifiée dans MusicBee n'arrivait donc pas dans l'app tant que l'album restait dans !_00_stock. Même règle désormais que les autres dossiers : le XML fait foi, une note absente du XML n'efface rien ; si l'album a aussi une copie hors Stock, c'est la note de celle-ci qui prime. Le message de fin d'import affiche le nombre de notes d'album mises à jour. -->
 <!-- APP_VERSION: v2026.12.10-01 — Correctif « 🆔 MBID ListenBrainz » incrémental : ne lisait qu'UNE page de 1 000 écoutes (count=1000&min_ts=…, puis done=true forcé) — le reste était ignoré, voire définitivement sauté si la date de sync avançait. syncListenBrainz() pagine désormais à rebours (max_ts) dans les deux modes et s'arrête dès que la date du dernier enrichissement est atteinte. Progression incrémentale calculée sur la période écoulée depuis le dernier passage (au lieu du total LB de tout l'historique, le « 1 000 / 306 900 » trompeur). Pause en incrémental : plus de checkpoint écrit (il aurait été proposé à tort au passage complet suivant). Compteurs d'écoutes non concernés (« 🔄 Sync écoutes », déjà paginé correctement). -->
 <!-- APP_VERSION: v2026.12.08-06 — Import de l'export CSV RYM (tairanteuh-music-export.csv), qui porte la date de parution. importRYM() réécrit et rebranché (il n'avait plus de bouton) : note sur 10 → /2, fusion avec rymData au lieu de remplacement (l'export fait foi pour note / année / possession / identifiant), entités HTML décodées, albums possédés non notés conservés, possession « o » → type de support. Nouveau bouton « 📂 Export CSV RYM » dans la carte RYM. Sur le fichier d'Antoine : 8 294 lignes, toutes datées, dont 1 246 parues en 2026. -->
@@ -151,6 +152,7 @@
     <div class="setup-error" id="setup-error"></div>
     <div class="setup-footer">
       <button class="setup-skip" onclick="skipSupabase()">Ignorer (partir de zéro en local)</button>
+      <button class="btn" onclick="document.getElementById('file-reimport-idb').click()">📲 Charger un pack téléphone</button>
       <button class="btn btn-accent" onclick="connectSupabase()">Importer →</button>
     </div>
   </div>
@@ -272,7 +274,7 @@
     <span class="topbar-title" id="topbar-title">Albums</span>
     <span class="topbar-sep">›</span>
     <span id="topbar-sub" style="font-size:12px;color:var(--text3)">Ma collection</span>
-    <span id="app-version" title="Version déployée — sert à vérifier que le dernier fichier a bien été poussé" style="font-family:var(--mono);font-size:10px;color:var(--text3);border:1px solid var(--border);border-radius:4px;padding:2px 6px;margin-left:8px">v2026.12.27-02</span>
+    <span id="app-version" title="Version déployée — sert à vérifier que le dernier fichier a bien été poussé" style="font-family:var(--mono);font-size:10px;color:var(--text3);border:1px solid var(--border);border-radius:4px;padding:2px 6px;margin-left:8px">v2026.12.28-02</span>
     <button class="btn btn-sm" id="theme-toggle" onclick="toggleTheme()" title="Basculer thème clair / sombre" style="margin-left:6px;padding:2px 7px">☀️</button>
     <div class="spacer"></div>
     <div class="search-wrap">
@@ -1816,6 +1818,13 @@
         <label class="form-check" style="font-size:12px;color:var(--text2)"><input type="checkbox" id="rs-filter-rym" onchange="onRsFiltersChange()"> Avec note RYM</label>
         <button class="btn btn-sm" onclick="resetRsFilters()" title="Réinitialiser les filtres">↺</button>
       </div>
+      <!-- Playlist Qobuz + transfert téléphone (v2026.12.28-01) -->
+      <div id="rs-playlist-bar" class="toolbar" style="justify-content:center;margin-bottom:16px;flex-wrap:wrap">
+        <button class="btn btn-sm" id="rs-playlist-btn" onclick="openQobuzPlaylistModal()">🎧 Playlist Qobuz</button>
+        <button class="btn btn-sm" onclick="nav('notestoreport');setNtrFilter('history')">🕘 Historique</button>
+        <button class="btn btn-sm" onclick="openPhoneModal()">📲 Téléphone</button>
+        <span id="rs-playlist-status" style="font-size:12px;color:var(--text2)"></span>
+      </div>
       <div class="rate-session-progress-wrap" id="rs-progress-wrap">
         <div class="rate-session-progress-bar"><div class="rate-session-progress-fill" id="rs-progress-fill" style="width:0%"></div></div>
         <div id="rs-progress-label" style="font-size:12px;color:var(--text3);margin-top:6px">0 / 0 albums notés</div>
@@ -1963,10 +1972,23 @@
     <!-- NOTES À REPORTER -->
     <div class="section" id="sec-notestoreport">
       <div class="covers-toolbar" style="justify-content:center;margin-bottom:14px">
-        <button class="covers-filter-btn active" id="ntr-filter-btn-all" onclick="setNtrFilter('all')">Tout</button>
+        <button class="covers-filter-btn active" id="ntr-filter-btn-history" onclick="setNtrFilter('history')">🕘 Historique MusicBee</button>
+        <button class="covers-filter-btn" id="ntr-filter-btn-all" onclick="setNtrFilter('all')">Tout à reporter</button>
         <button class="covers-filter-btn" id="ntr-filter-btn-album" onclick="setNtrFilter('album')">💿 Albums</button>
         <button class="covers-filter-btn" id="ntr-filter-btn-track" onclick="setNtrFilter('track')">🎵 Morceaux</button>
       </div>
+      <div id="nh-pane">
+        <div class="covers-toolbar">
+          <button class="covers-filter-btn active" id="nh-btn-pending" onclick="setNotesHistoryPending(true)">À saisir</button>
+          <button class="covers-filter-btn" id="nh-btn-all" onclick="setNotesHistoryPending(false)">Tout l'historique</button>
+          <div style="flex:1"></div>
+          <button class="btn btn-sm" onclick="shareNotesHistory()">📤 Envoyer</button>
+          <button class="btn btn-sm" onclick="exportNotesHistoryCSV()">⬇ CSV</button>
+        </div>
+        <div id="nh-counter" style="font-size:12px;color:var(--text2);margin-bottom:10px"></div>
+        <div id="nh-list"></div>
+      </div>
+      <div id="ntr-pane" style="display:none">
       <div class="covers-toolbar">
         <div id="ntr-counter" style="font-size:12px;color:var(--text3)"></div>
         <div style="flex:1"></div>
@@ -1981,6 +2003,7 @@
         <thead><tr><th>Type</th><th>Artiste</th><th>Titre</th><th>Note</th><th>Cibles restantes</th><th></th></tr></thead>
         <tbody id="ntr-tbody"></tbody>
       </table></div>
+      </div>
     </div>
 
     <!-- INSIGHTS -->
@@ -2519,6 +2542,30 @@
 </div>
 
 <!-- Modal snapshots Supabase -->
+<div class="modal-overlay" id="modal-qobuz-playlist" onclick="if(event.target===this)closeQobuzPlaylistModal()">
+  <div class="modal" style="width:520px;max-width:92vw">
+    <h2>🎧 Playlist Qobuz à noter</h2>
+    <p style="font-size:13px;color:var(--text2);margin-bottom:16px">Prend les prochains éléments non notés de la file, filtres compris. Importe ensuite le fichier dans <a href="https://soundiiz.com" target="_blank" rel="noopener" style="color:var(--accent)">Soundiiz</a> ou Tune My Music vers ton compte Qobuz.</p>
+    <div class="form-row"><label id="qobuz-count-label" for="qobuz-count">Nombre d'albums</label><input type="number" id="qobuz-count" min="1" max="200" value="10" oninput="refreshQobuzPreview()"></div>
+    <label class="form-check" id="qobuz-skip-row" style="font-size:12px;color:var(--text2)"><input type="checkbox" id="qobuz-skip" checked onchange="refreshQobuzPreview()"> Sauter ce qui est déjà dans une playlist</label>
+    <div id="qobuz-preview" style="font-size:13px;color:var(--text2);margin:14px 0"></div>
+    <div id="qobuz-files" style="display:flex;flex-wrap:wrap;gap:8px"></div>
+    <div class="modal-footer"><button class="btn" onclick="closeQobuzPlaylistModal()">Fermer</button></div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="modal-phone" onclick="if(event.target===this)closePhoneModal()">
+  <div class="modal" style="width:560px;max-width:92vw">
+    <h2>📲 Noter sur le téléphone</h2>
+    <p style="font-size:13px;color:var(--text2);margin-bottom:14px">Charge ta collection sur le téléphone, note, puis saisis les notes dans MusicBee depuis « 🕘 Historique ». Le prochain import XML les ramènera sur le PC. Tu peux recharger un pack plus récent quand tu veux : les notes posées sur le téléphone sont conservées.</p>
+    <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px">
+      <button class="btn" onclick="exportPhonePack()">↓ Sur le PC : créer le pack</button>
+      <button class="btn" onclick="document.getElementById('file-reimport-idb').click()">📂 Sur le téléphone : charger le pack</button>
+    </div>
+    <div class="modal-footer"><button class="btn" onclick="closePhoneModal()">Fermer</button></div>
+  </div>
+</div>
+
 <div class="modal-overlay" id="modal-snapshots">
   <div class="modal" style="width:720px;max-width:92vw">
     <h2>🕐 Journal / Snapshots</h2>

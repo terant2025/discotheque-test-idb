@@ -496,7 +496,9 @@ td.mono { font-family: var(--mono); font-size: 12px; color: var(--text2); }
 .hstar-wrap-lg { width: 34px; height: 34px; font-size: 34px; }
 .hstar-bg { position: absolute; top: 0; left: 0; color: var(--border2); }
 .hstar-fill { position: absolute; top: 0; left: 0; overflow: hidden; color: var(--amber); white-space: nowrap; pointer-events: none; }
-.hstar-hit { position: absolute; top: 0; bottom: 0; width: 50%; opacity: 0; border: none; padding: 0; margin: 0; cursor: pointer; background: none; z-index: 2; }
+/* button.hstar-hit (et non .hstar-hit) : la règle [title] { position: relative } plus bas a la même
+   spécificité et l'emportait, ce qui donnait aux demi-étoiles une zone de clic de hauteur nulle. */
+button.hstar-hit { position: absolute; top: 0; bottom: 0; width: 50%; opacity: 0; border: none; padding: 0; margin: 0; cursor: pointer; background: none; z-index: 2; }
 .hstar-hit.left { left: 0; }
 .hstar-hit.right { right: 0; }
 .rs-track-note-inline { display: flex; align-items: center; gap: 4px; position: relative; z-index: 50; flex-shrink: 0; }

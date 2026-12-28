@@ -520,6 +520,10 @@ async function importIndexedDBBackup(input) {
   try {
     const parsed = JSON.parse(await file.text());
     if (!parsed || !parsed.tables) throw new Error('Fichier invalide (pas une image IndexedDB reconnue)');
+    // Pack téléphone (v2026.12.28-01) : allégé, donc à ne pas restaurer par erreur sur le PC.
+    if (parsed.kind === 'phone-pack' && ((await idbGetRaw('t:lastfm_tracks')) || []).length
+      && !confirm("⚠️ Ce fichier est un pack téléphone ALLÉGÉ, et cet appareil contient déjà une collection complète (sans doute ton PC).\n\nLe remplacer quand même ?")) return;
+    freezePendingNotes(); // reposées après rechargement (v2026.12.28-02)
     const db = await idbOpen();
     await new Promise((resolve, reject) => {
       const tx = db.transaction(IDB_STORE, 'readwrite');
@@ -676,6 +680,7 @@ async function loadLocalCollection() {
   loadLastfmTrackStatus();
   loadLovedTracks();
   _dataReady = true;
+  reapplyPendingNotes();
   const migrated = migrateTrackLikeWishlistEntries();
   if (migrated) toast(`${migrated} entrée${migrated>1?'s':''} de la wishlist déplacée${migrated>1?'s':''} vers les morceaux ✓`);
   const cleanedCorrupted = cleanupCorruptedWishlistEntries();
@@ -14547,15 +14552,15 @@ let ratingQueueTracks = [];
 // album non noté — seul le tri les enterrait). La wishlist n'a jamais fait partie de cette
 // file et n'y entre toujours pas (Session notation ne note que des éléments POSSÉDÉS).
 function buildRatingQueue() {
-  return shuffleArray(
+  return rsPinPlaylist(shuffleArray(
     ownedAlbumsForCovers().filter(a => !a.note && rsAlbumMatchesFilters(a)).map(a => a.id)
-  );
+  ), 'albums');
 }
 
 function buildRatingQueueTracks() {
-  return shuffleArray(
+  return rsPinPlaylist(shuffleArray(
     tracks.filter(t => !t.note).map(t => t.id)
-  );
+  ), 'tracks');
 }
 
 // Note actuelle d'une piste d'album (override utilisateur sinon note MusicBee/Discogs importée) —
@@ -15125,7 +15130,7 @@ function rateScrobbleTrack(artistSid, titleSid) {
     const tkey = trackNoteKey(match.album.id, match.title);
     trackNoteOverrides[tkey] = note;
     invalidateCache();
-    queueNoteToReport('track', { artist: match.album.artist, title: match.title }, note);
+    queueNoteToReport('track', { artist: match.album.artist, title: match.title, albumId: match.album.id }, note);
     toast(`${match.title} (${match.album.album}) noté ${note}★`);
   }
   saveToStorage();
@@ -15152,6 +15157,7 @@ function setRatingSessionMode(mode) {
 
 function renderRatingSession() {
   const mode = ratingSessionMode;
+  renderRsPlaylistBar();
 
   // Mode "Scrobbles récents" : panneau à part, pas de file de notation (lecture seule, live API)
   const progressWrapEl = document.getElementById('rs-progress-wrap');
@@ -15477,6 +15483,7 @@ document.addEventListener('keydown', (e) => {
 const NTR_TARGET_LABELS = { musicbee: 'MusicBee', discogs: 'Discogs', rym: 'RYM' };
 
 function queueNoteToReport(type, entity, note) {
+  logNote(type, entity, note); // historique à saisir dans MusicBee (v2026.12.28-02)
   const title = type === 'album' ? entity.album : entity.title;
   const key = normalizeKey(entity.artist, title);
   let targets = [];
@@ -15543,6 +15550,12 @@ function dismissReportTarget(id, target) {
   const entry = notesToReport.find(e => e.id === id);
   if (!entry) return;
   entry.targets = entry.targets.filter(t => t !== target);
+  if (target === 'musicbee') {
+    seedNotesLog();
+    const log = readNotesLog();
+    Object.values(log).forEach(e => { if ((e.kind === 'album') === (entry.type === 'album') && normalizeKey(e.artist, e.title) === entry.key) e.done = Date.now(); });
+    writeNotesLog(log);
+  }
   if (!entry.targets.length) notesToReport = notesToReport.filter(e => e.id !== id);
   saveToStorage();
   renderNotesToReport();
@@ -15554,10 +15567,13 @@ function removeNoteToReport(id) {
   renderNotesToReport();
 }
 
-let ntrFilter = 'all'; // 'all' | 'album' | 'track'
+let ntrFilter = 'history'; // 'history' | 'all' | 'album' | 'track'
 
 function setNtrFilter(type) {
   ntrFilter = type;
+  document.getElementById('ntr-filter-btn-history').classList.toggle('active', type === 'history');
+  document.getElementById('nh-pane').style.display = type === 'history' ? '' : 'none';
+  document.getElementById('ntr-pane').style.display = type === 'history' ? 'none' : '';
   const btnAll = document.getElementById('ntr-filter-btn-all');
   const btnAlbum = document.getElementById('ntr-filter-btn-album');
   const btnTrack = document.getElementById('ntr-filter-btn-track');
@@ -15572,6 +15588,7 @@ function setNtrFilter(type) {
 // albums, MusicBee seul pour les morceaux) et ne doivent pas être confondus au premier coup d'œil.
 function renderNotesToReport() {
   pruneNotesToReport();
+  if (ntrFilter === 'history') { renderNotesHistory(); return; }
   const albumCount = notesToReport.filter(e => e.type === 'album').length;
   const trackCount = notesToReport.filter(e => e.type === 'track').length;
   const counter = document.getElementById('ntr-counter');
@@ -15750,7 +15767,7 @@ function _applyAlbumTrackRating(albumId, title, newVal) {
   // albums[].id est un nombre (uid()) — l'ancienne version en === stricte ne matchait donc jamais,
   // ce qui empêchait silencieusement l'alimentation de "Notes à reporter" pour les pistes d'album.
   const album = albums.find(x => String(x.id) === String(albumId));
-  if (newVal && album) queueNoteToReport('track', { artist: album.artist, title }, newVal);
+  if (newVal && album) queueNoteToReport('track', { artist: album.artist, title, albumId: album.id }, newVal);
   saveToStorage();
   // Rafraîchit les 2 emplacements possibles où cette tracklist peut être affichée (modale édition
   // album, et panneau embarqué dans la Session notation) — chacun est un no-op si absent du DOM.
@@ -18378,11 +18395,12 @@ function refreshVisibleViews() {
 // Annulation d'une note album/morceau : restaure la note ET la file « Notes à reporter »
 // telle qu'elle était (queueNoteToReport peut avoir créé ou modifié une entrée).
 function noteUndoSnapshot(obj) {
-  return { obj, prev: obj.note || 0, ntr: JSON.stringify(notesToReport) };
+  return { obj, prev: obj.note || 0, ntr: JSON.stringify(notesToReport), log: localStorage.getItem(NOTES_LOG_LS_KEY) };
 }
 function restoreNoteSnapshot(s) {
   s.obj.note = s.prev;
   notesToReport = JSON.parse(s.ntr);
+  if (s.log) localStorage.setItem(NOTES_LOG_LS_KEY, s.log); else localStorage.removeItem(NOTES_LOG_LS_KEY);
   invalidateCache();
   saveToStorage();
 }
@@ -19507,4 +19525,327 @@ if ('serviceWorker' in navigator) {
   });
 }
 
+// ===================== PLAYLIST QOBUZ + HISTORIQUE POUR MUSICBEE (v2026.12.28-02) =====================
+// Qobuz n'ouvre pas son API : la playlist passe par un CSV (title,artist,album,isrc) à importer
+// dans Soundiiz ou Tune My Music. Soundiiz gratuit = 200 titres par playlist, d'où le découpage.
+// Le lot envoyé est mémorisé (localStorage, propre à l'appareil) et épinglé en tête des files de
+// notation, dans l'ordre de la playlist : sans ça, la file étant remélangée à chaque ouverture,
+// les albums écoutés seraient introuvables au moment de noter.
+const QOBUZ_FILE_MAX = 200;
+const RS_PLAYLIST_LS_KEY = 'terant_rs_playlist_v1';
+const NOTES_LOG_LS_KEY = 'terant_notes_log_v1';
 
+function _lsJson(key, fallback) {
+  try { return JSON.parse(localStorage.getItem(key) || 'null') || fallback; } catch (e) { return fallback; }
+}
+function rsPlaylistBatch() {
+  const b = _lsJson(RS_PLAYLIST_LS_KEY, {});
+  return { albums: b.albums || [], tracks: b.tracks || [] };
+}
+function rsPinPlaylist(ids, kind) {
+  const avail = new Set(ids);
+  const first = rsPlaylistBatch()[kind].filter(id => avail.has(id));
+  const pinned = new Set(first);
+  return first.concat(ids.filter(id => !pinned.has(id)));
+}
+function rsPlaylistRemaining(kind) {
+  const list = kind === 'tracks' ? tracks : albums;
+  const unrated = new Set(list.filter(x => !x.note).map(x => x.id));
+  return rsPlaylistBatch()[kind].filter(id => unrated.has(id));
+}
+function renderRsPlaylistBar() {
+  const bar = document.getElementById('rs-playlist-bar');
+  if (!bar) return;
+  const kind = ratingSessionMode === 'tracks' ? 'tracks' : 'albums';
+  document.getElementById('rs-playlist-btn').style.display = ratingSessionMode === 'scrobbles' ? 'none' : '';
+  const n = ratingSessionMode === 'scrobbles' ? 0 : rsPlaylistRemaining(kind).length;
+  document.getElementById('rs-playlist-status').innerHTML = n
+    ? `🎧 ${n} ${kind === 'tracks' ? 'morceau(x)' : 'album(s)'} de ta playlist à noter, en tête de file <button class="btn btn-xs" onclick="clearRsPlaylist()" title="Ne plus les placer en tête">✕</button>` : '';
+}
+function clearRsPlaylist() {
+  const b = rsPlaylistBatch();
+  b[ratingSessionMode === 'tracks' ? 'tracks' : 'albums'] = [];
+  localStorage.setItem(RS_PLAYLIST_LS_KEY, JSON.stringify(b));
+  initRatingSession();
+}
+
+// Artiste réel des pistes de compilation : absent d'album_tracks, présent dans musicbee_tracks.
+let _vaTrackArtists = null;
+async function loadVaTrackArtists() {
+  if (_vaTrackArtists) return _vaTrackArtists;
+  const map = new Map();
+  try {
+    const { data } = await window._sb.from('musicbee_tracks').select('artist,album,title,track_artist');
+    (data || []).forEach(t => {
+      const real = t.track_artist || t.artist;
+      if (real && !isVariousArtists(real)) map.set(normalizeKey(t.album, t.title), real);
+    });
+  } catch (e) { console.warn('loadVaTrackArtists:', e); }
+  return (_vaTrackArtists = map);
+}
+function isVariousArtists(artist) {
+  return /^various( artists)?$/.test(normalizeKey(artist, '').replace('|||', ''));
+}
+
+function qobuzRowsForAlbum(a, vaArtists) {
+  const all = (albumTracksCache[a.id] || []).filter(t => t.title);
+  const mb = all.filter(t => t.source === 'musicbee');
+  const num = v => parseInt(v, 10) || 999;
+  const va = isVariousArtists(a.artist);
+  return (mb.length ? mb : all.filter(t => t.source === 'discogs')).slice()
+    .sort((x, y) => (parseInt(x.disc_number, 10) || 1) - (parseInt(y.disc_number, 10) || 1) || num(x.position) - num(y.position))
+    .map(t => [t.title, va ? vaArtists.get(normalizeKey(a.album, t.title)) : cleanDiscogsArtist(a.artist), a.album, t.isrc || ''])
+    .filter(r => r[1]);
+}
+
+// Lot = les n premiers éléments de la file (filtres compris) qui ont des titres à exporter.
+function buildQobuzBatch(kind, n, skipSent, vaArtists) {
+  const sent = new Set(skipSent ? rsPlaylistBatch()[kind] : []);
+  const queue = (kind === 'tracks' ? ratingQueueTracks : ratingQueue).filter(id => !sent.has(id));
+  const ids = [], groups = []; let skipped = 0;
+  for (const id of queue) {
+    if (ids.length >= n) break;
+    let rows;
+    if (kind === 'tracks') {
+      const t = tracks.find(x => x.id === id);
+      rows = t && t.title && t.artist ? [[t.title, cleanDiscogsArtist(t.artist), t.album || '', '']] : [];
+    } else {
+      const a = albums.find(x => x.id === id);
+      rows = a ? qobuzRowsForAlbum(a, vaArtists) : [];
+    }
+    if (!rows.length) { skipped++; continue; }
+    ids.push(id); groups.push(rows);
+  }
+  // Un album n'est coupé entre deux fichiers que s'il dépasse 200 titres à lui seul.
+  const files = [];
+  groups.forEach(g => {
+    for (let i = 0; i < g.length; i += QOBUZ_FILE_MAX) {
+      const part = g.slice(i, i + QOBUZ_FILE_MAX);
+      const last = files[files.length - 1];
+      if (last && last.length + part.length <= QOBUZ_FILE_MAX) last.push(...part); else files.push(part.slice());
+    }
+  });
+  return { ids, files, skipped, total: files.reduce((s, f) => s + f.length, 0) };
+}
+
+let _qobuzBatch = null;
+async function openQobuzPlaylistModal() {
+  const kind = ratingSessionMode === 'tracks' ? 'tracks' : 'albums';
+  document.getElementById('qobuz-count-label').textContent = kind === 'tracks' ? 'Nombre de morceaux' : "Nombre d'albums";
+  document.getElementById('qobuz-count').value = kind === 'tracks' ? 50 : 10;
+  document.getElementById('qobuz-skip-row').style.display = rsPlaylistRemaining(kind).length ? '' : 'none';
+  document.getElementById('qobuz-skip').checked = true;
+  document.getElementById('modal-qobuz-playlist').classList.add('open');
+  await refreshQobuzPreview();
+}
+function closeQobuzPlaylistModal() { document.getElementById('modal-qobuz-playlist').classList.remove('open'); }
+async function refreshQobuzPreview() {
+  const kind = ratingSessionMode === 'tracks' ? 'tracks' : 'albums';
+  const n = Math.max(1, Math.min(200, parseInt(document.getElementById('qobuz-count').value, 10) || 1));
+  const va = kind === 'albums' ? await loadVaTrackArtists() : new Map();
+  const b = _qobuzBatch = { kind, ...buildQobuzBatch(kind, n, document.getElementById('qobuz-skip').checked, va) };
+  document.getElementById('qobuz-preview').textContent = b.total
+    ? `${b.ids.length} ${kind === 'tracks' ? 'morceau(x)' : 'album(s)'} · ${b.total} titres${b.skipped ? ` · ${b.skipped} sauté(s) faute de tracklist` : ''}`
+    : 'Rien à exporter : aucun élément non noté avec des titres connus pour ces filtres.';
+  document.getElementById('qobuz-files').innerHTML = b.files.map((f, i) =>
+    `<button class="btn btn-accent" onclick="downloadQobuzFile(${i})">↓ Playlist${b.files.length > 1 ? ' ' + (i + 1) + '/' + b.files.length : ''} (${f.length} titres)</button>`).join('');
+}
+function downloadQobuzFile(i) {
+  const b = _qobuzBatch;
+  if (!b?.files[i]) return;
+  const part = b.files.length > 1 ? `_${i + 1}` : '';
+  _csvDownload(`a_noter_${new Date().toISOString().slice(0, 10)}${part}.csv`, [['title', 'artist', 'album', 'isrc'], ...b.files[i]]);
+  const batch = rsPlaylistBatch();
+  batch[b.kind] = [...new Set([...rsPlaylistRemaining(b.kind), ...b.ids])];
+  localStorage.setItem(RS_PLAYLIST_LS_KEY, JSON.stringify(batch));
+  if (b.kind === 'tracks') ratingQueueTracks = rsPinPlaylist(ratingQueueTracks, 'tracks');
+  else ratingQueue = rsPinPlaylist(ratingQueue, 'albums');
+  renderRatingSession();
+  toast('Playlist téléchargée ✓ — à importer dans Soundiiz');
+}
+
+// ── Historique des notes posées sur CET appareil, à saisir dans MusicBee ────────────────────
+// MusicBee est le maître : l'app n'y écrit rien et les notes reviennent par le XML. L'historique
+// garde quoi a été noté et quand, même une fois saisi (contrairement à « Notes à reporter », qui
+// se vide). Il vit en localStorage : recharger un pack sur le téléphone ne l'efface pas.
+function readNotesLog() { return _lsJson(NOTES_LOG_LS_KEY, {}); }
+function writeNotesLog(log) {
+  try { localStorage.setItem(NOTES_LOG_LS_KEY, JSON.stringify(log)); }
+  catch (e) { console.warn('writeNotesLog:', e); toast('Historique des notes non enregistré : stockage plein', 'error'); }
+}
+function noteLogKey(kind, id, title) { return kind + '§' + id + (kind === 'albumtrack' ? '§' + title : ''); }
+function logNote(type, entity, note) {
+  const kind = type === 'album' ? 'album' : entity.albumId ? 'albumtrack' : 'track';
+  if (kind !== 'albumtrack' && !entity.id) return;
+  const id = kind === 'albumtrack' ? entity.albumId : entity.id;
+  const log = readNotesLog();
+  log[noteLogKey(kind, id, entity.title)] = { kind, id, artist: entity.artist, title: type === 'album' ? entity.album : entity.title, note, at: Date.now() };
+  writeNotesLog(log);
+}
+function readLoggedNote(e) {
+  if (e.kind === 'albumtrack') return getAlbumTrackRating(e.id, e.title);
+  return (e.kind === 'album' ? albums : tracks).find(x => x.id === e.id)?.note || 0;
+}
+
+// Première ouverture : reprend les notes encore en attente pour MusicBee dans « Notes à reporter ».
+function seedNotesLog() {
+  if (localStorage.getItem('terant_notes_log_seeded') || !_dataReady) return;
+  const log = readNotesLog();
+  notesToReport.filter(e => e.targets.includes('musicbee')).forEach(e => {
+    let kind = e.type, id = e.albumId;
+    if (kind === 'album' && !id) id = albums.find(a => normalizeKey(a.artist, a.album) === e.key)?.id;
+    if (kind === 'track') {
+      id = tracks.find(t => normalizeKey(t.artist, t.title) === e.key)?.id;
+      if (!id) {
+        kind = 'albumtrack';
+        id = albums.find(a => a.artist === e.artist && getAlbumTrackRating(a.id, e.title) === e.note)?.id;
+      }
+    }
+    if (!id) return;
+    const k = noteLogKey(kind, id, e.title);
+    if (!log[k]) log[k] = { kind, id, artist: e.artist, title: e.title, note: e.note, at: e.createdAt || Date.now() };
+  });
+  writeNotesLog(log);
+  localStorage.setItem('terant_notes_log_seeded', '1');
+}
+
+// Avant une restauration : fige les notes ; après rechargement, elles sont reposées si
+// la collection restaurée n'en a pas encore (sinon un nouveau pack effacerait des notes du téléphone).
+function freezePendingNotes() {
+  const log = readNotesLog();
+  Object.keys(log).forEach(k => { if (log[k].done) return; const n = readLoggedNote(log[k]); if (n) log[k].note = n; else delete log[k]; });
+  writeNotesLog(log);
+  localStorage.setItem('terant_notes_reapply', '1');
+}
+function reapplyPendingNotes() {
+  if (!localStorage.getItem('terant_notes_reapply')) return;
+  localStorage.removeItem('terant_notes_reapply');
+  let n = 0;
+  Object.values(readNotesLog()).forEach(e => {
+    if (!e.note || readLoggedNote(e)) return;
+    if (e.kind === 'albumtrack') { if (!albums.some(a => a.id === e.id)) return; trackNoteOverrides[trackNoteKey(e.id, e.title)] = e.note; }
+    else { const x = (e.kind === 'album' ? albums : tracks).find(y => y.id === e.id); if (!x) return; x.note = e.note; }
+    n++;
+  });
+  if (n) { saveToStorage(); toast(`${n} note(s) de cet appareil conservée(s) ✓`); }
+}
+
+// Lignes enrichies (album, n° de piste), une note effacée ou annulée depuis n'apparaît pas.
+function notesHistoryRows(pendingOnly) {
+  const byId = new Map(albums.map(a => [a.id, a]));
+  const trackById = new Map(tracks.map(t => [t.id, t]));
+  return Object.entries(readNotesLog()).map(([key, e]) => {
+    const list = albumTracksCache[e.id] || [];
+    const pos = e.kind === 'albumtrack' ? list.find(t => t.source === 'musicbee' && t.title === e.title) : null;
+    return { ...e, key, note: e.done ? e.note : readLoggedNote(e), // une fois saisie, la ligne reste telle que notée
+     
+      album: e.kind === 'track' ? trackById.get(e.id)?.album || '' : byId.get(e.id)?.album || (e.kind === 'album' ? e.title : ''),
+      disc: parseInt(pos?.disc_number, 10) || 1, pos: parseInt(pos?.position, 10) || 0,
+      inMusicBee: e.kind === 'track' || list.some(t => t.source === 'musicbee') };
+  }).filter(r => r.note && (!pendingOnly || (!r.done && r.inMusicBee)));
+}
+// Regroupé par jour (récent d'abord) puis par album : note de l'album, puis pistes dans l'ordre.
+function notesHistoryGroups(pendingOnly) {
+  const days = new Map();
+  notesHistoryRows(pendingOnly).sort((a, b) => b.at - a.at).forEach(r => {
+    const day = new Date(r.at).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    if (!days.has(day)) days.set(day, new Map());
+    const g = days.get(day), k = r.kind === 'track' ? 'isolated' : r.id;
+    if (!g.has(k)) g.set(k, { label: r.kind === 'track' ? 'Morceaux isolés' : `${r.artist} — ${r.album}`, isolated: r.kind === 'track', rows: [] });
+    g.get(k).rows.push(r);
+  });
+  return [...days].map(([day, g]) => ({ day, groups: [...g.values()].map(x => {
+    if (!x.isolated) x.rows.sort((a, b) => (a.kind === 'album' ? 0 : 1) - (b.kind === 'album' ? 0 : 1) || a.disc - b.disc || a.pos - b.pos);
+    return x;
+  }) }));
+}
+const noteFr = n => String(n).replace('.', ',') + '★';
+const noteRowLabel = r => r.kind === 'album' ? 'Note de l’album' : r.kind === 'track' ? `${r.artist} — ${r.title}` : (r.pos ? r.pos + '. ' : '') + r.title;
+
+let _nhPendingOnly = true;
+function setNotesHistoryPending(v) { _nhPendingOnly = v; renderNotesHistory(); }
+function renderNotesHistory() {
+  const wrap = document.getElementById('nh-list');
+  if (!wrap) return;
+  seedNotesLog();
+  const todo = notesHistoryRows(true).length, total = notesHistoryRows(false).length;
+  document.getElementById('nh-counter').textContent = `${todo} à saisir dans MusicBee · ${total} note(s) au total`;
+  document.getElementById('nh-btn-pending').classList.toggle('active', _nhPendingOnly);
+  document.getElementById('nh-btn-all').classList.toggle('active', !_nhPendingOnly);
+  const days = notesHistoryGroups(_nhPendingOnly);
+  wrap.innerHTML = days.length ? days.map(d => `<h3 class="nh-day">${esc(d.day)}</h3>` + d.groups.map(g => {
+    const open = g.rows.filter(r => !r.done && r.inMusicBee);
+    return `<div class="nh-group"><div class="nh-head"><span>${esc(g.label)}</span>${open.length > 1
+      ? `<button class="btn btn-sm" onclick="setNotesDone('${sid(JSON.stringify(open.map(r => r.key)))}',true)">Tout cocher</button>` : ''}</div>`
+      + g.rows.map(r => `<label class="nh-row${r.done ? ' done' : ''}">${r.inMusicBee
+        ? `<input type="checkbox" ${r.done ? 'checked' : ''} onchange="setNotesDone('${sid(JSON.stringify([r.key]))}',this.checked)">` : '<span class="nh-none" title="Aucun fichier dans MusicBee">–</span>'}
+        <span class="nh-title">${esc(noteRowLabel(r))}${r.inMusicBee ? '' : ' <small>(pas dans MusicBee)</small>'}</span><b>${noteFr(r.note)}</b></label>`).join('') + '</div>';
+  }).join('')).join('')
+    : `<div class="empty">${_nhPendingOnly && total ? 'Tout est saisi dans MusicBee.' : 'Aucune note pour le moment. Celles que tu poses dans l’app apparaîtront ici.'}</div>`;
+}
+
+function setNotesDone(keysSid, done) {
+  const log = readNotesLog();
+  JSON.parse(unsid(keysSid)).forEach(k => {
+    const e = log[k];
+    if (!e) return;
+    if (done) { e.note = readLoggedNote(e) || e.note; e.done = Date.now(); } else delete e.done;
+    // Même état dans « Notes à reporter » : la cible MusicBee est satisfaite.
+    if (done) {
+      const nk = normalizeKey(e.artist, e.title), type = e.kind === 'album' ? 'album' : 'track';
+      notesToReport.forEach(x => { if (x.type === type && x.key === nk) x.targets = x.targets.filter(t => t !== 'musicbee'); });
+    }
+  });
+  notesToReport = notesToReport.filter(x => x.targets.length);
+  writeNotesLog(log);
+  saveToStorage();
+  updateNavBadges();
+  renderNotesHistory();
+}
+
+function notesHistoryText() {
+  return notesHistoryGroups(_nhPendingOnly).map(d => d.day.toUpperCase() + '\n' + d.groups.map(g =>
+    '\n' + g.label + '\n' + g.rows.map(r => `  ${noteRowLabel(r)} : ${noteFr(r.note)}`).join('\n')).join('\n')).join('\n\n');
+}
+async function shareNotesHistory() {
+  const text = notesHistoryText();
+  if (!text) { toast('Rien à envoyer', 'warn'); return; }
+  try {
+    if (navigator.share) await navigator.share({ title: 'Notes à saisir dans MusicBee', text });
+    else { await navigator.clipboard.writeText(text); toast('Liste copiée ✓'); }
+  } catch (e) { if (e.name !== 'AbortError') toast('Envoi impossible, utilise le CSV', 'warn'); }
+}
+function exportNotesHistoryCSV() {
+  const rows = [['Date', 'Artiste', 'Album', 'Piste', 'Titre', 'Note', 'Saisi dans MusicBee']];
+  notesHistoryGroups(_nhPendingOnly).forEach(d => d.groups.forEach(g => g.rows.forEach(r => rows.push([
+    new Date(r.at).toLocaleString('fr-FR'), r.artist, r.album, r.pos || '', r.kind === 'album' ? '(album)' : r.title, r.note, r.done ? 'oui' : 'non']))));
+  if (rows.length < 2) { toast('Rien à exporter', 'warn'); return; }
+  _csvDownload(`notes_musicbee_${new Date().toISOString().slice(0, 10)}.csv`, rows);
+}
+
+function openPhoneModal() { document.getElementById('modal-phone').classList.add('open'); }
+function closePhoneModal() { document.getElementById('modal-phone').classList.remove('open'); }
+
+// Pack téléphone : même format que l'image IndexedDB, sans l'historique par morceau last.fm ni les
+// snapshots, une seule source de tracklist par album et sans champs vides. L'export JSON ne
+// convient pas ici : sa restauration ne réécrit pas album_tracks, les tracklists disparaissent au
+// rechargement suivant.
+async function exportPhonePack() {
+  toast('Préparation du pack téléphone…');
+  try {
+    const names = ['albums', 'tracks', 'associations', 'rym_associations', 'lastfm_data', 'rym_data', 'meta', 'musicbee_tracks', 'album_tracks'];
+    const tables = {};
+    for (const n of names) {
+      let rows = (await idbGetRaw('t:' + n)) || [];
+      if (n === 'album_tracks') {
+        const withMb = new Set(rows.filter(r => r.source === 'musicbee').map(r => r.album_id));
+        rows = rows.filter(r => r.source === 'musicbee' || (r.source === 'discogs' && !withMb.has(r.album_id)));
+      }
+      tables['t:' + n] = rows.map(r => Object.fromEntries(Object.entries(r).filter(([, v]) => v !== null && v !== undefined)));
+    }
+    if (!tables['t:albums'].length) throw new Error('collection vide');
+    download(`pack_telephone_${new Date().toISOString().slice(0, 10)}.json`,
+      JSON.stringify({ kind: 'phone-pack', exportedAt: new Date().toISOString(), dbName: IDB_NAME, dbVersion: IDB_VERSION, tables }), 'application/json');
+    toast('Pack téléphone téléchargé ✓');
+  } catch (e) { toast('Pack impossible : ' + (e.message || e), 'error'); }
+}
