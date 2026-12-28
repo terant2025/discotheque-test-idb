@@ -19,7 +19,7 @@ let notesToReport = []; // [{ id, type:'album'|'track', key, artist, title, note
 // manuellement (pas d'API locale pour détecter un rescan).
 let trackNoteOverrides = {}; // { "albumId§titreNormalisé": note (0-5, pas de 0.5) }
 // Note posée dans l'app pour un morceau de la tracklist d'un album, indépendante du champ
-// `rating` importé depuis MusicBee (arrondi à l'étoile entière, écrasé à chaque réimport XML).
+// `rating` importé depuis MusicBee (écrasé à chaque réimport XML).
 // Stockée à part (jamais dans albumTracksCache) pour survivre aux réimports.
 let trackYoutubeCache = {}; // { [mb_recording_id]: url ('' = déjà cherché, rien trouvé) }
 // Lien YouTube direct par MORCEAU (relation MB recording→url), todo section 8 dernier item ⬜.
@@ -523,7 +523,7 @@ async function importIndexedDBBackup(input) {
     // Pack téléphone (v2026.12.28-01) : allégé, donc à ne pas restaurer par erreur sur le PC.
     if (parsed.kind === 'phone-pack' && ((await idbGetRaw('t:lastfm_tracks')) || []).length
       && !confirm("⚠️ Ce fichier est un pack téléphone ALLÉGÉ, et cet appareil contient déjà une collection complète (sans doute ton PC).\n\nLe remplacer quand même ?")) return;
-    freezePendingNotes(); // reposées après rechargement (v2026.12.28-02)
+    markNotesForReapply(parsed); // notes de l'appareil reposées après rechargement (v2026.12.28-02)
     const db = await idbOpen();
     await new Promise((resolve, reject) => {
       const tx = db.transaction(IDB_STORE, 'readwrite');
@@ -2802,7 +2802,7 @@ function rateAlbum(id, note) {
     // v2026.07.09 : la notation classique (clic étoiles Collection) alimente désormais
     // "Notes à reporter" au même titre que la Session notation — jusqu'ici scopée à cette
     // dernière (cf. todo section 10, "actuellement scopé à la Session notation uniquement").
-    if (a.note > 0) { queueNoteToReport('album', a, a.note); updateNavBadges(); }
+    if (a.note > 0) { queueNoteToReport('album', a, a.note); updateNavBadges(); } else logNote('album', a, 0);
     renderAlbums();
     saveToStorage();
   }
@@ -2851,7 +2851,7 @@ function promptStockRating(id) {
     if (isNaN(n) || n < 0 || n > 5) { toast('Valeur invalide (0 à 5)'); return; }
     a.note = Math.round(n * 2) / 2;
   }
-  if (a.note > 0) { queueNoteToReport('album', a, a.note); updateNavBadges(); }
+  if (a.note > 0) { queueNoteToReport('album', a, a.note); updateNavBadges(); } else logNote('album', a, 0);
   renderAlbums();
   if (typeof renderStock === 'function') renderStock();
   saveToStorage();
@@ -3007,7 +3007,7 @@ function rateTrack(idSid, note) {
   const t = tracks.find(x => x.id === id);
   if (t) {
     t.note = t.note === note ? 0 : note;
-    if (t.note > 0) { queueNoteToReport('track', t, t.note); updateNavBadges(); }
+    if (t.note > 0) { queueNoteToReport('track', t, t.note); updateNavBadges(); } else logNote('track', t, 0);
     renderTracks();
     saveToStorage();
   }
@@ -5115,6 +5115,7 @@ async function importMusicBeeXML(input) {
     // depuis un dossier hors Stock (prioritaires si l'album a aussi une copie en Stock).
     let notesUpdated = 0;
     const notedFromMain = new Set();
+    const mbAlbumNotes = new Map(); // fiche présente dans le XML → note MusicBee (0 = non notée)
 	Object.values(grouped).forEach(g => {
       if (!g.artist && !g.album) return;
       // Lookup par clés exactes (mêmes que l'index)
@@ -5223,6 +5224,7 @@ async function importMusicBeeXML(input) {
         // maître de la donnée MusicBee/Discogs (synchros avec leurs propres BDD).
         if (g.genre && !isManualField(existing, 'genre')) { existing.genre = g.genre; setProvenance(existing, 'genre', 'musicbee'); }
         const newNote = g.albumRating;
+        mbAlbumNotes.set(existing, newNote || mbAlbumNotes.get(existing) || 0);
         if (newNote) {
           if (existing.note !== newNote) notesUpdated++;
           existing.note = newNote;
@@ -5347,7 +5349,7 @@ async function importMusicBeeXML(input) {
           artistNorm: an, titleNorm: tn,
           title: t.title, artist: t.artist, album: t.album,
           format: t.format, duration: '',
-          note: existingTrackNotes[nk] || t.rating || 0,
+          note: t.rating || existingTrackNotes[nk] || 0, // MusicBee d'abord (v2026.12.28-04)
           mb_recording_id: t.mbRecordingId || existingTrackMbids[nk] || undefined,
           bitrate: t.bitrate || undefined,
         };
@@ -5368,6 +5370,7 @@ async function importMusicBeeXML(input) {
     // note absente du XML n'efface rien). Jusqu'à v2026.12.27-01 le tag "Album Rating" des
     // fichiers en Stock n'était jamais lu.
     const applyStockRating = (a, s) => {
+      mbAlbumNotes.set(a, mbAlbumNotes.get(a) || s.albumRating || 0);
       if (!s.albumRating || notedFromMain.has(a)) return;
       if (a.note !== s.albumRating) notesUpdated++;
       a.note = s.albumRating;
@@ -5515,6 +5518,7 @@ window._skipLoadAlbumTracks = true;
     const tlCount = importMusicBeeTracklists(trackDicts, str, num, dateStr, isolatedTracks);
     console.log(`importMusicBeeTracklists résultat : ${tlCount} albums`);
     setTimeout(() => { window._skipLoadAlbumTracks = false; }, 10000);
+    applyMusicBeeNotes(mbAlbumNotes, isolatedTracks);
 
      // ── Wishlist morceaux : proposer de retirer les titres désormais possédés ──
     const matchedWishTracks = trackWishlist.filter(w => importedTrackKeys.has(normalizeKey(w.artist, w.title)));
@@ -7678,7 +7682,7 @@ function importMusicBeeTracklists(trackDicts, str, num, dateStr, isolatedTracksA
                     || str(d, 'MUSICBRAINZ_TRACKID')
                     || null,
       disc_number:     num(d, 'Disc Number') || null,
-      rating:          (() => { const r = num(d, 'Rating'); return r ? Math.round(r / 20) : 0; })(),
+      rating:          (() => { const r = num(d, 'Rating'); return r <= 5 ? r : Math.round(r / 2) / 10; })(), // demi-étoiles conservées (v2026.12.28-04)
     });
   });
 
@@ -7793,6 +7797,7 @@ function importMusicBeeTracklists(trackDicts, str, num, dateStr, isolatedTracksA
     }
   });
   if (unmatchedSample.length) console.log('importMusicBeeTracklists — ' + unmatched + ' non matchés :\n' + unmatchedSample.join('\n'));
+  window._mbImportedAlbumIds = new Set(toSave.map(x => x.albumId)); // lu par applyMusicBeeNotes()
   // ── Sauvegarder dans Supabase en arrière-plan ────────────────────────────────
   // 1. album_tracks (inchangé — pour la vue Discographie)
   if (window._sb && toSave.length) {
@@ -8758,7 +8763,7 @@ function renderAllTracks() {
     const note = t.note || _cache.mbNoteByKey.get(normalizeKey(t.artist, t.title)) || 0;
     const isLoved = _lovedTracks.has(normalizeKey(t.artist, t.title));
     const noteHtml = note
-      ? [1,2,3,4,5].map(i=>`<span style="font-size:11px;color:${note>=i?'var(--amber)':'var(--border2)'}">★</span>`).join('')
+      ? [1,2,3,4,5].map(i=>`<span style="font-size:11px;color:${note>=i?'var(--amber)':'var(--border2)'}">★</span>`).join('') + (t.rating % 1 ? '<span style="font-size:11px;color:var(--amber)">½</span>' : '')
       : '<span style="color:var(--text3);font-size:11px">–</span>';
     const srcBadge = t.inStock
       ? '<span class="badge badge-stock" style="font-size:10px">MB</span>'
@@ -8856,7 +8861,7 @@ function renderAlbumTracks() {
     const plays   = lfExact.get(normalizeKey(t.artist,t.title)) || 0;
     const isLoved = _lovedTracks.has(normalizeKey(t.artist, t.title));
     const noteHtml = t.rating
-      ? [1,2,3,4,5].map(i=>`<span style="font-size:11px;color:${t.rating>=i?'var(--amber)':'var(--border2)'}">★</span>`).join('')
+      ? [1,2,3,4,5].map(i=>`<span style="font-size:11px;color:${t.rating>=i?'var(--amber)':'var(--border2)'}">★</span>`).join('') + (t.rating % 1 ? '<span style="font-size:11px;color:var(--amber)">½</span>' : '')
       : '<span style="color:var(--text3);font-size:11px">–</span>';
     return `<tr>
       <td style="font-weight:500">${esc(t.title)}${isLoved ? ' <span style="font-size:11px" title="Lové sur last.fm">❤️</span>' : ''}</td>
@@ -9594,6 +9599,7 @@ function rateStock(id, note) {
   const s = stockItems.find(x => x.id === realId || x.id === String(realId));
   if (s) {
     s.note = s.note === note ? 0 : note;
+    if (s.note > 0) { queueNoteToReport('album', s, s.note); updateNavBadges(); } else logNote('album', s, 0);
     renderStock();
     if (document.getElementById('filter-support')?.value === 'stock') renderAlbums();
     saveToStorage();
@@ -15645,7 +15651,7 @@ function exportNotesToReportCSV() {
 
 // ===================== NOTATION DES MORCEAUX DE TRACKLIST (demi-étoiles) =====================
 // Le champ `rating` sur les pistes source=musicbee vient de l'import XML (tag Rating MusicBee,
-// arrondi à l'étoile entière) et est ENTIÈREMENT écrasé à chaque réimport (cf.
+// demi-étoiles comprises depuis v2026.12.28-04) et est ENTIÈREMENT écrasé à chaque réimport (cf.
 // importMusicBeeTracklists). trackNoteOverrides est donc stocké à part, jamais dans
 // albumTracksCache, pour survivre aux réimports — et permet en prime la demi-étoile,
 // que MusicBee arrondit en interne.
@@ -15768,6 +15774,7 @@ function _applyAlbumTrackRating(albumId, title, newVal) {
   // ce qui empêchait silencieusement l'alimentation de "Notes à reporter" pour les pistes d'album.
   const album = albums.find(x => String(x.id) === String(albumId));
   if (newVal && album) queueNoteToReport('track', { artist: album.artist, title, albumId: album.id }, newVal);
+  if (!newVal && album) logNote('track', { artist: album.artist, title, albumId: album.id }, 0);
   saveToStorage();
   // Rafraîchit les 2 emplacements possibles où cette tracklist peut être affichée (modale édition
   // album, et panneau embarqué dans la Session notation) — chacun est un no-op si absent du DOM.
@@ -19705,6 +19712,7 @@ function logNote(type, entity, note) {
   if (kind !== 'albumtrack' && !entity.id) return;
   const id = kind === 'albumtrack' ? entity.albumId : entity.id;
   const log = readNotesLog();
+  if (!note) { delete log[noteLogKey(kind, id, entity.title)]; writeNotesLog(log); return; }
   log[noteLogKey(kind, id, entity.title)] = { kind, id, artist: entity.artist, title: type === 'album' ? entity.album : entity.title, note, at: Date.now() };
   writeNotesLog(log);
 }
@@ -19735,36 +19743,105 @@ function seedNotesLog() {
   localStorage.setItem('terant_notes_log_seeded', '1');
 }
 
-// Avant une restauration : fige les notes ; après rechargement, elles sont reposées si
-// la collection restaurée n'en a pas encore (sinon un nouveau pack effacerait des notes du téléphone).
-function freezePendingNotes() {
-  const log = readNotesLog();
-  Object.keys(log).forEach(k => { if (log[k].done) return; const n = readLoggedNote(log[k]); if (n) log[k].note = n; else delete log[k]; });
-  writeNotesLog(log);
-  localStorage.setItem('terant_notes_reapply', '1');
+// Restauration d'un fichier : après rechargement, les notes de l'appareil absentes de la collection
+// restaurée sont reposées. Avec un pack téléphone, une note identique dans le pack est passée par
+// MusicBee : la ligne se coche seule.
+function markNotesForReapply(parsed) {
+  localStorage.setItem('terant_notes_reapply', JSON.stringify({ pack: parsed.kind === 'phone-pack', at: Date.parse(parsed.exportedAt) || 0 }));
 }
 function reapplyPendingNotes() {
-  if (!localStorage.getItem('terant_notes_reapply')) return;
+  const src = _lsJson('terant_notes_reapply', null);
+  if (!src) return;
   localStorage.removeItem('terant_notes_reapply');
-  let n = 0;
-  Object.values(readNotesLog()).forEach(e => {
-    if (!e.note || readLoggedNote(e)) return;
+  const log = readNotesLog(); let n = 0, ticked = 0;
+  Object.values(log).forEach(e => {
+    const live = readLoggedNote(e);
+    // Encore « à reporter dans MusicBee » côté PC : la note du pack vient de l'app, pas de MusicBee.
+    const waiting = notesToReport.some(x => (x.type === 'album') === (e.kind === 'album') && x.targets.includes('musicbee') && x.key === normalizeKey(e.artist, e.title));
+    if (live) { if (src.pack && !waiting && !e.done && live === e.note) { e.done = Date.now(); ticked++; } return; }
+    if (!e.note || (e.done && e.done < src.at)) return; // cochée avant ce fichier : MusicBee a eu le dernier mot
     if (e.kind === 'albumtrack') { if (!albums.some(a => a.id === e.id)) return; trackNoteOverrides[trackNoteKey(e.id, e.title)] = e.note; }
     else { const x = (e.kind === 'album' ? albums : tracks).find(y => y.id === e.id); if (!x) return; x.note = e.note; }
     n++;
   });
-  if (n) { saveToStorage(); toast(`${n} note(s) de cet appareil conservée(s) ✓`); }
+  if (ticked) writeNotesLog(log);
+  if (n) saveToStorage();
+  if (n || ticked) toast([ticked ? `${ticked} note(s) retrouvée(s) dans MusicBee` : '', n ? `${n} encore à saisir` : ''].filter(Boolean).join(' · ') + ' ✓');
 }
 
-// Lignes enrichies (album, n° de piste), une note effacée ou annulée depuis n'apparaît pas.
+// ── MusicBee maître des notes (v2026.12.28-04) ──────────────────────────────────────────────
+// Appelé à la fin de l'import XML. Pour tout ce que contient le XML :
+//  - note MusicBee présente → elle remplace celle de l'app (albums, morceaux isolés, pistes) ;
+//  - absente mais note en attente dans l'historique → gardée, c'est ce qui reste à saisir ;
+//  - absente et rien en attente → l'app demande s'il faut l'effacer.
+// Une ligne de l'historique se coche seule quand MusicBee porte la même note.
+function applyMusicBeeNotes(mbAlbumNotes, isolatedTracks) {
+  seedNotesLog();
+  const log = readNotesLog();
+  const mb = new Map(); // clé de l'historique → { note MusicBee, note app, effacer }
+  albums.forEach(a => {
+    if (!mbAlbumNotes.has(a)) return;
+    const note = mbAlbumNotes.get(a);
+    if (note) a.note = note;
+    mb.set(noteLogKey('album', a.id), { kind: 'album', id: a.id, artist: a.artist, title: a.album, mb: note, app: a.note || 0, clear: () => { a.note = 0; } });
+  });
+  const isoNotes = new Map();
+  isolatedTracks.forEach(t => { const k = normalizeKey(t.artist, t.title); isoNotes.set(k, isoNotes.get(k) || t.rating || 0); });
+  tracks.forEach(t => {
+    const note = isoNotes.get(normalizeKey(t.artist, t.title));
+    if (note === undefined) return;
+    if (note) t.note = note;
+    mb.set(noteLogKey('track', t.id), { kind: 'track', id: t.id, artist: t.artist, title: t.title, mb: note, app: t.note || 0, clear: () => { t.note = 0; } });
+  });
+  const byId = new Map(albums.map(a => [String(a.id), a]));
+  const mbTrack = (albumId, titleNorm) => (albumTracksCache[albumId] || [])
+    .filter(t => t.source === 'musicbee' && normalizeKey('', t.title).replace('|||', '') === titleNorm);
+  const addTrack = (albumId, titleNorm) => {
+    const a = byId.get(String(albumId));
+    if (!a || !window._mbImportedAlbumIds?.has(a.id)) return;
+    const found = mbTrack(a.id, titleNorm);
+    if (!found.length) return;
+    const key = a.id + '§' + titleNorm, note = found.find(t => t.rating)?.rating || 0;
+    if (note || !trackNoteOverrides[key]) delete trackNoteOverrides[key];
+    mb.set(noteLogKey('albumtrack', a.id, found[0].title), { kind: 'albumtrack', id: a.id, artist: a.artist, title: found[0].title, mb: note, app: note || trackNoteOverrides[key] || 0, clear: () => { delete trackNoteOverrides[key]; } });
+  };
+  Object.keys(trackNoteOverrides).forEach(k => { const i = k.lastIndexOf('§'); addTrack(k.slice(0, i), k.slice(i + 1)); });
+  Object.values(log).forEach(e => { if (e.kind === 'albumtrack') addTrack(e.id, normalizeKey('', e.title).replace('|||', '')); });
+
+  let ticked = 0;
+  Object.entries(log).forEach(([k, e]) => {
+    const x = mb.get(k);
+    if (!x) return;
+    if (x.mb) e.mb = x.mb; else delete e.mb;
+    if (!e.done && x.mb === e.note) { e.done = Date.now(); dropMusicBeeTarget(e); ticked++; }
+  });
+  const orphans = [...mb].filter(([k, x]) => !x.mb && x.app && !(log[k] && !log[k].done));
+  if (orphans.length) {
+    const list = orphans.slice(0, 15).map(([, x]) => `• ${x.artist} — ${x.title} : ${noteFr(x.app)}`).join('\n') + (orphans.length > 15 ? `\n… et ${orphans.length - 15} autre(s)` : '');
+    const erase = confirm(`${orphans.length} note(s) de l'app n'existent pas dans MusicBee :\n\n${list}\n\nOK = les effacer de l'app\nAnnuler = les garder et les ajouter aux notes à saisir dans MusicBee`);
+    orphans.forEach(([k, x]) => {
+      if (erase) { x.clear(); delete log[k]; }
+      else log[k] = { kind: x.kind, id: x.id, artist: x.artist, title: x.title, note: x.app, at: Date.now() };
+    });
+  }
+  writeNotesLog(log);
+  invalidateCache();
+  if (ticked) toast(`${ticked} note(s) de l'historique retrouvée(s) dans MusicBee ✓`);
+}
+function dropMusicBeeTarget(e) {
+  const nk = normalizeKey(e.artist, e.title), type = e.kind === 'album' ? 'album' : 'track';
+  notesToReport.forEach(x => { if (x.type === type && x.key === nk) x.targets = x.targets.filter(t => t !== 'musicbee'); });
+  notesToReport = notesToReport.filter(x => x.targets.length);
+}
+
+// Lignes enrichies (album, n° de piste). Une note effacée ou annulée a déjà quitté l'historique.
 function notesHistoryRows(pendingOnly) {
   const byId = new Map(albums.map(a => [a.id, a]));
   const trackById = new Map(tracks.map(t => [t.id, t]));
   return Object.entries(readNotesLog()).map(([key, e]) => {
     const list = albumTracksCache[e.id] || [];
     const pos = e.kind === 'albumtrack' ? list.find(t => t.source === 'musicbee' && t.title === e.title) : null;
-    return { ...e, key, note: e.done ? e.note : readLoggedNote(e), // une fois saisie, la ligne reste telle que notée
-     
+    return { ...e, key,
       album: e.kind === 'track' ? trackById.get(e.id)?.album || '' : byId.get(e.id)?.album || (e.kind === 'album' ? e.title : ''),
       disc: parseInt(pos?.disc_number, 10) || 1, pos: parseInt(pos?.position, 10) || 0,
       inMusicBee: e.kind === 'track' || list.some(t => t.source === 'musicbee') };
@@ -19805,7 +19882,7 @@ function renderNotesHistory() {
       ? `<button class="btn btn-sm" onclick="setNotesDone('${sid(JSON.stringify(open.map(r => r.key)))}',true)">Tout cocher</button>` : ''}</div>`
       + g.rows.map(r => `<label class="nh-row${r.done ? ' done' : ''}">${r.inMusicBee
         ? `<input type="checkbox" ${r.done ? 'checked' : ''} onchange="setNotesDone('${sid(JSON.stringify([r.key]))}',this.checked)">` : '<span class="nh-none" title="Aucun fichier dans MusicBee">–</span>'}
-        <span class="nh-title">${esc(noteRowLabel(r))}${r.inMusicBee ? '' : ' <small>(pas dans MusicBee)</small>'}</span><b>${noteFr(r.note)}</b></label>`).join('') + '</div>';
+        <span class="nh-title">${esc(noteRowLabel(r))}${!r.inMusicBee ? ' <small>(pas dans MusicBee)</small>' : !r.done && r.mb ? ` <small>(MusicBee : ${noteFr(r.mb)})</small>` : ''}</span><b>${noteFr(r.note)}</b></label>`).join('') + '</div>';
   }).join('')).join('')
     : `<div class="empty">${_nhPendingOnly && total ? 'Tout est saisi dans MusicBee.' : 'Aucune note pour le moment. Celles que tu poses dans l’app apparaîtront ici.'}</div>`;
 }
@@ -19815,14 +19892,8 @@ function setNotesDone(keysSid, done) {
   JSON.parse(unsid(keysSid)).forEach(k => {
     const e = log[k];
     if (!e) return;
-    if (done) { e.note = readLoggedNote(e) || e.note; e.done = Date.now(); } else delete e.done;
-    // Même état dans « Notes à reporter » : la cible MusicBee est satisfaite.
-    if (done) {
-      const nk = normalizeKey(e.artist, e.title), type = e.kind === 'album' ? 'album' : 'track';
-      notesToReport.forEach(x => { if (x.type === type && x.key === nk) x.targets = x.targets.filter(t => t !== 'musicbee'); });
-    }
+    if (done) { e.done = Date.now(); dropMusicBeeTarget(e); } else delete e.done;
   });
-  notesToReport = notesToReport.filter(x => x.targets.length);
   writeNotesLog(log);
   saveToStorage();
   updateNavBadges();
